@@ -11,8 +11,10 @@ from pathlib import Path
 
 from cryptography.fernet import Fernet, InvalidToken
 from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
-from PySide6.QtCore import QEasingCurve, QPoint, QPropertyAnimation, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor
+from PySide6.QtCore import (QEasingCurve, QPoint, QPointF, QPropertyAnimation,
+                            QRectF, QSize, Qt, QTimer, Signal)
+from PySide6.QtGui import (QColor, QFont, QIcon, QLinearGradient, QPainter,
+                           QPainterPath, QPen, QPixmap, QRadialGradient)
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QDialog, QFrame, QGraphicsDropShadowEffect,
     QGraphicsOpacityEffect, QHBoxLayout, QLabel, QLineEdit, QListWidget,
@@ -31,71 +33,134 @@ STRENGTH_INFO = {
     1: ("Muy débil", "#ff4d6d"),
     2: ("Débil", "#ff9f43"),
     3: ("Media", "#feca57"),
-    4: ("Buena", "#54a0ff"),
-    5: ("Fuerte", "#1dd1a1"),
+    4: ("Buena", "#38bdf8"),
+    5: ("Fuerte", "#00f5d4"),
 }
 
 STYLE = """
-* { font-family: "Segoe UI", "Inter", "Ubuntu", "Helvetica", sans-serif; font-size: 14px; color: #e8ebf5; }
+* { font-family: "Segoe UI", "Inter", "Ubuntu", "Helvetica", sans-serif; font-size: 14px; color: #e3f2ff; }
 QMainWindow#main, QDialog#dialog {
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #0c1020, stop:0.6 #151a2e, stop:1 #1b1433);
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #02050e, stop:0.5 #061233, stop:1 #0a2358);
 }
 QWidget { background: transparent; }
-QFrame#card { background: rgba(255,255,255,0.045); border: 1px solid rgba(255,255,255,0.09); border-radius: 18px; }
-QFrame#field { background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.06); border-radius: 12px; }
-QLabel#title { font-size: 34px; font-weight: 800; color: #ffffff; }
+QFrame#card {
+    background: rgba(10, 26, 66, 0.55);
+    border: 1px solid rgba(0, 200, 255, 0.22);
+    border-radius: 18px;
+}
+QFrame#field {
+    background: rgba(8, 24, 62, 0.6);
+    border: 1px solid rgba(0, 200, 255, 0.12);
+    border-radius: 12px;
+}
+QLabel#title { font-size: 34px; font-weight: 800; color: #e6fbff; }
 QLabel#h1 { font-size: 24px; font-weight: 700; color: #ffffff; }
 QLabel#h2 { font-size: 18px; font-weight: 700; color: #ffffff; }
-QLabel#brand { font-size: 17px; font-weight: 700; color: #ffffff; }
-QLabel#subtitle { color: #8c95b3; }
-QLabel#caption { color: #7c86a6; font-size: 11px; font-weight: 700; }
-QLabel#value { font-size: 15px; color: #f2f4fb; }
-QLabel#notes { color: #cfd5e8; }
-QLabel#error { color: #ff6b81; }
+QLabel#brand { font-size: 17px; font-weight: 800; color: #e6fbff; }
+QLabel#subtitle { color: #7fa4d6; }
+QLabel#caption { color: #5f86b8; font-size: 11px; font-weight: 700; }
+QLabel#value { font-size: 15px; color: #f0faff; }
+QLabel#notes { color: #cfe3ff; }
+QLabel#error { color: #ff6b8a; }
 QLabel#toast {
-    background: #1d2340; border: 1px solid #7c5cff; border-radius: 12px;
-    padding: 10px 18px; color: #ffffff; font-weight: 600;
+    background: #0a1a3d; border: 1px solid #00c8ff; border-radius: 12px;
+    padding: 10px 18px; color: #e6fbff; font-weight: 600;
 }
 QLineEdit, QComboBox, QTextEdit {
-    background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.10);
-    border-radius: 10px; padding: 10px 14px; selection-background-color: #7c5cff;
+    background: rgba(6, 20, 52, 0.75); border: 1px solid rgba(0, 200, 255, 0.20);
+    border-radius: 10px; padding: 10px 14px; selection-background-color: #00c8ff;
+    selection-color: #03101f;
 }
 QLineEdit:focus, QComboBox:focus, QTextEdit:focus {
-    border: 1px solid #7c5cff; background: rgba(124,92,255,0.10);
+    border: 1px solid #00c8ff; background: rgba(0, 200, 255, 0.08);
 }
 QComboBox::drop-down { border: none; width: 26px; }
 QComboBox QAbstractItemView {
-    background: #161b30; border: 1px solid #2a3150;
-    selection-background-color: #7c5cff; outline: 0; padding: 4px;
+    background: #0a1a3d; border: 1px solid #1c3c7a;
+    selection-background-color: #00c8ff; selection-color: #03101f; outline: 0; padding: 4px;
 }
 QPushButton { border-radius: 10px; padding: 10px 16px; font-weight: 600; }
 QPushButton#primary {
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #7c5cff, stop:1 #3ea6ff);
-    color: #ffffff; border: none;
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #00c8ff, stop:1 #2563ff);
+    color: #03101f; border: none; font-weight: 800;
 }
 QPushButton#primary:hover {
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #8f75ff, stop:1 #5bb6ff);
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #33d6ff, stop:1 #4a7dff);
 }
 QPushButton#primary:pressed { padding-top: 11px; padding-bottom: 9px; }
-QPushButton#ghost { background: rgba(255,255,255,0.07); border: 1px solid rgba(255,255,255,0.08); }
-QPushButton#ghost:hover { background: rgba(255,255,255,0.13); }
-QPushButton#danger { background: rgba(255,77,109,0.15); color: #ff8fa3; border: 1px solid rgba(255,77,109,0.35); }
+QPushButton#ghost { background: rgba(0, 200, 255, 0.08); border: 1px solid rgba(0, 200, 255, 0.22); }
+QPushButton#ghost:hover { background: rgba(0, 200, 255, 0.18); }
+QPushButton#ghost:checked { background: rgba(0, 200, 255, 0.28); }
+QPushButton#danger { background: rgba(255, 77, 109, 0.12); color: #ff8fa3; border: 1px solid rgba(255, 77, 109, 0.35); }
 QPushButton#danger:hover { background: #ff4d6d; color: #ffffff; }
-QPushButton#tab { background: transparent; color: #8c95b3; border: 1px solid transparent; }
+QPushButton#tab { background: transparent; color: #7fa4d6; border: 1px solid transparent; }
 QPushButton#tab:hover { color: #ffffff; }
-QPushButton#tab:checked { background: rgba(124,92,255,0.22); color: #ffffff; border: 1px solid rgba(124,92,255,0.5); }
+QPushButton#tab:checked {
+    background: rgba(0, 200, 255, 0.16); color: #e6fbff; border: 1px solid #00c8ff;
+}
 QListWidget { background: transparent; border: none; outline: 0; }
-QListWidget::item { background: rgba(255,255,255,0.035); border-radius: 12px; padding: 10px 14px; margin: 3px 2px; }
-QListWidget::item:hover { background: rgba(255,255,255,0.08); }
-QListWidget::item:selected { background: rgba(124,92,255,0.28); color: #ffffff; }
-QProgressBar { background: rgba(255,255,255,0.08); border: none; border-radius: 3px; }
-QProgressBar::chunk { background: #7c5cff; border-radius: 3px; }
+QListWidget::item {
+    background: rgba(8, 24, 62, 0.5); border-radius: 12px; padding: 10px 14px; margin: 3px 2px;
+}
+QListWidget::item:hover { background: rgba(0, 200, 255, 0.10); }
+QListWidget::item:selected { background: rgba(0, 200, 255, 0.22); color: #ffffff; }
+QProgressBar { background: rgba(0, 200, 255, 0.10); border: none; border-radius: 3px; }
+QProgressBar::chunk { background: #00c8ff; border-radius: 3px; }
 QScrollBar:vertical { background: transparent; width: 8px; margin: 4px; }
-QScrollBar::handle:vertical { background: rgba(255,255,255,0.18); border-radius: 4px; min-height: 30px; }
+QScrollBar::handle:vertical { background: rgba(0, 200, 255, 0.30); border-radius: 4px; min-height: 30px; }
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
 QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: none; }
-QMessageBox { background: #161b30; }
+QMessageBox { background: #0a1a3d; }
 """
+
+
+# ----------------------------------------------------------------- logo
+def make_logo(size: int = 96) -> QPixmap:
+    """Escudo neón azul con la letra S, dibujado por código (sin archivos externos)."""
+    pm = QPixmap(size, size)
+    pm.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    c = size / 2
+
+    halo = QRadialGradient(c, c, c)
+    halo.setColorAt(0.0, QColor(0, 200, 255, 90))
+    halo.setColorAt(0.65, QColor(0, 110, 255, 30))
+    halo.setColorAt(1.0, QColor(0, 0, 0, 0))
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(halo)
+    p.drawEllipse(QPointF(c, c), c, c)
+
+    s = size * 0.36
+    path = QPainterPath()
+    path.moveTo(c, c - s * 1.10)
+    path.lineTo(c + s * 0.90, c - s * 0.55)
+    path.lineTo(c + s * 0.90, c + s * 0.10)
+    path.quadTo(c + s * 0.90, c + s * 0.90, c, c + s * 1.15)
+    path.quadTo(c - s * 0.90, c + s * 0.90, c - s * 0.90, c + s * 0.10)
+    path.lineTo(c - s * 0.90, c - s * 0.55)
+    path.closeSubpath()
+
+    fill = QLinearGradient(0, c - s, 0, c + s)
+    fill.setColorAt(0.0, QColor(18, 70, 170, 235))
+    fill.setColorAt(1.0, QColor(4, 14, 48, 245))
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(fill)
+    p.drawPath(path)
+
+    for width, alpha in ((size * 0.09, 45), (size * 0.05, 110), (max(2, size * 0.02), 255)):
+        pen = QPen(QColor(0, 210, 255, alpha), width)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        p.setPen(pen)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawPath(path)
+
+    font = QFont("Segoe UI", max(8, int(size * 0.24)), QFont.Weight.Black)
+    p.setFont(font)
+    p.setPen(QColor(150, 240, 255))
+    p.drawText(QRectF(0, 0, size, size), Qt.AlignmentFlag.AlignCenter, "S")
+    p.end()
+    return pm
 
 
 # ----------------------------------------------------------------- criptografía
@@ -181,16 +246,22 @@ class Vault:
 
 
 # ----------------------------------------------------------------- utilidades UI
-def fade_in(widget, duration=260):
-    effect = widget.graphicsEffect()
-    if not isinstance(effect, QGraphicsOpacityEffect):
-        effect = QGraphicsOpacityEffect(widget)
-        widget.setGraphicsEffect(effect)
-    anim = QPropertyAnimation(effect, b"opacity", effect)
+def fade_in(widget: QWidget, duration: int = 260):
+    """Animación de aparición. Al terminar retira el efecto para que el widget
+    quede siempre totalmente visible."""
+    effect = QGraphicsOpacityEffect(widget)
+    widget.setGraphicsEffect(effect)
+    anim = QPropertyAnimation(effect, b"opacity", widget)
     anim.setDuration(duration)
     anim.setStartValue(0.0)
     anim.setEndValue(1.0)
     anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+
+    def finish():
+        QTimer.singleShot(0, lambda: widget.setGraphicsEffect(None))
+
+    anim.finished.connect(finish)
+    widget._fade_anim = anim  # mantener referencia viva
     anim.start()
     return anim
 
@@ -210,9 +281,9 @@ def update_meter(meter: QProgressBar, label: QLabel, text: str):
     score = strength(text)
     name, color = STRENGTH_INFO[score]
     label.setText(name if text else "")
-    label.setStyleSheet(f"color: {color}; font-weight: 600;")
+    label.setStyleSheet(f"color: {color}; font-weight: 700;")
     meter.setStyleSheet(
-        "QProgressBar { background: rgba(255,255,255,0.08); border: none; border-radius: 3px; }"
+        "QProgressBar { background: rgba(0,200,255,0.10); border: none; border-radius: 3px; }"
         f"QProgressBar::chunk {{ background: {color}; border-radius: 3px; }}"
     )
     anim = QPropertyAnimation(meter, b"value", meter)
@@ -350,27 +421,31 @@ class AuthPage(QWidget):
 
         card = QFrame()
         card.setObjectName("card")
-        card.setFixedWidth(430)
-        shadow = QGraphicsDropShadowEffect(card)
-        shadow.setBlurRadius(70)
-        shadow.setOffset(0, 14)
-        shadow.setColor(QColor(0, 0, 0, 170))
-        card.setGraphicsEffect(shadow)
+        card.setFixedWidth(440)
+        glow = QGraphicsDropShadowEffect(card)
+        glow.setBlurRadius(70)
+        glow.setOffset(0, 10)
+        glow.setColor(QColor(0, 160, 255, 110))
+        card.setGraphicsEffect(glow)
         outer.addWidget(card)
 
         lay = QVBoxLayout(card)
-        lay.setContentsMargins(36, 36, 36, 32)
-        lay.setSpacing(12)
+        lay.setContentsMargins(36, 32, 36, 30)
+        lay.setSpacing(10)
 
-        logo = QLabel("SHADOW")
-        logo.setObjectName("title")
+        logo = QLabel()
+        logo.setPixmap(make_logo(96))
         logo.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        title = QLabel("SHADOW")
+        title.setObjectName("title")
+        title.setAlignment(Qt.AlignmentFlag.AlignCenter)
         sub = QLabel("Tus datos, cifrados y solo tuyos")
         sub.setObjectName("subtitle")
         sub.setAlignment(Qt.AlignmentFlag.AlignCenter)
         lay.addWidget(logo)
+        lay.addWidget(title)
         lay.addWidget(sub)
-        lay.addSpacing(8)
+        lay.addSpacing(10)
 
         tabs = QHBoxLayout()
         tabs.setSpacing(6)
@@ -505,9 +580,11 @@ class VaultPage(QWidget):
         top = QFrame()
         top.setObjectName("card")
         tl = QHBoxLayout(top)
-        tl.setContentsMargins(18, 12, 18, 12)
-        tl.setSpacing(10)
-        brand = QLabel(f"🔐  {vault.name}")
+        tl.setContentsMargins(18, 10, 18, 10)
+        tl.setSpacing(12)
+        mark = QLabel()
+        mark.setPixmap(make_logo(38))
+        brand = QLabel(vault.name)
         brand.setObjectName("brand")
         self.search = QLineEdit()
         self.search.setPlaceholderText("Buscar por título, usuario o URL…")
@@ -520,6 +597,7 @@ class VaultPage(QWidget):
         lock.setObjectName("ghost")
         lock.setCursor(Qt.CursorShape.PointingHandCursor)
         lock.clicked.connect(self.win.lock)
+        tl.addWidget(mark)
         tl.addWidget(brand)
         tl.addStretch(1)
         tl.addWidget(self.search, 2)
@@ -555,7 +633,6 @@ class VaultPage(QWidget):
 
         self.refresh()
         self.show_empty()
-        fade_in(self)
 
     # --- lista
     def _find(self, entry_id):
@@ -587,10 +664,11 @@ class VaultPage(QWidget):
     def show_empty(self):
         self.selected = None
         clear_layout(self.detail_layout)
-        lbl = QLabel("Selecciona una entrada\no crea una nueva")
+        self.detail_layout.addStretch(1)
+        self.detail_layout.addWidget(make_logo_label(120), alignment=Qt.AlignmentFlag.AlignCenter)
+        lbl = QLabel("Selecciona una entrada o crea una nueva")
         lbl.setObjectName("subtitle")
         lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.detail_layout.addStretch(1)
         self.detail_layout.addWidget(lbl)
         self.detail_layout.addStretch(1)
 
@@ -742,12 +820,19 @@ class VaultPage(QWidget):
         self.win.toast("Entrada eliminada")
 
 
+def make_logo_label(size: int) -> QLabel:
+    lbl = QLabel()
+    lbl.setPixmap(make_logo(size))
+    return lbl
+
+
 # ----------------------------------------------------------------- ventana principal
 class ShadowWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setObjectName("main")
         self.setWindowTitle(APP_NAME)
+        self.setWindowIcon(QIcon(make_logo(64)))
         self.resize(1120, 720)
         self.setMinimumSize(900, 600)
 
@@ -769,7 +854,6 @@ class ShadowWindow(QMainWindow):
         old = self.stack.currentWidget()
         self.stack.addWidget(page)
         self.stack.setCurrentWidget(page)
-        fade_in(page)
         if old is not None:
             self.stack.removeWidget(old)
             old.deleteLater()

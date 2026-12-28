@@ -18,7 +18,7 @@ from PySide6.QtGui import (QColor, QFont, QIcon, QLinearGradient, QPainter,
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QDialog, QFrame, QGraphicsDropShadowEffect,
     QGraphicsOpacityEffect, QHBoxLayout, QLabel, QLineEdit, QListWidget,
-    QListWidgetItem, QMainWindow, QMessageBox, QProgressBar, QPushButton,
+    QListWidgetItem, QMainWindow, QMenu, QMessageBox, QProgressBar, QPushButton,
     QStackedWidget, QTextEdit, QVBoxLayout, QWidget,
 )
 
@@ -29,6 +29,18 @@ VAULT_DIR = APP_DIR  # los perfiles se guardan junto a la aplicación
 VERIFY_TEXT = b"shadow-ok"
 SYMBOLS = "!@#$%^&*-_=+"
 DOT = "•" * 12
+
+# tipo de dato -> (nombre, color del icono)
+ENTRY_TYPES = {
+    "email": ("Correo", "#38bdf8"),
+    "banco": ("Banco", "#00f5d4"),
+    "redes": ("Redes sociales", "#c084fc"),
+    "trabajo": ("Trabajo", "#feca57"),
+    "compras": ("Compras", "#ff9f43"),
+    "juegos": ("Juegos", "#ff6b8a"),
+    "otro": ("Otro", "#7fa4d6"),
+}
+DEFAULT_TYPE = "otro"
 
 STRENGTH_INFO = {
     0: ("Muy débil", "#ff4d6d"),
@@ -81,6 +93,11 @@ QComboBox QAbstractItemView {
     background: #0a1a3d; border: 1px solid #1c3c7a;
     selection-background-color: #00c8ff; selection-color: #03101f; outline: 0; padding: 4px;
 }
+QMenu {
+    background: #0a1a3d; border: 1px solid #1c3c7a; border-radius: 10px; padding: 6px;
+}
+QMenu::item { padding: 8px 22px; border-radius: 8px; }
+QMenu::item:selected { background: rgba(0, 200, 255, 0.22); color: #ffffff; }
 QPushButton { border-radius: 10px; padding: 10px 16px; font-weight: 600; }
 QPushButton#primary {
     background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #00c8ff, stop:1 #2563ff);
@@ -102,7 +119,7 @@ QPushButton#tab:checked {
 }
 QListWidget { background: transparent; border: none; outline: 0; }
 QListWidget::item {
-    background: rgba(8, 24, 62, 0.5); border-radius: 12px; padding: 10px 14px; margin: 3px 2px;
+    background: rgba(8, 24, 62, 0.5); border-radius: 12px; padding: 8px 12px; margin: 3px 2px;
 }
 QListWidget::item:hover { background: rgba(0, 200, 255, 0.10); }
 QListWidget::item:selected { background: rgba(0, 200, 255, 0.22); color: #ffffff; }
@@ -161,6 +178,91 @@ def make_logo(size: int = 96) -> QPixmap:
     p.setFont(font)
     p.setPen(QColor(150, 240, 255))
     p.drawText(QRectF(0, 0, size, size), Qt.AlignmentFlag.AlignCenter, "S")
+    p.end()
+    return pm
+
+
+# ----------------------------------------------------------------- iconos por tipo
+def make_type_icon(kind: str, size: int = 32) -> QPixmap:
+    """Icono dibujado con código para cada tipo de dato."""
+    if kind not in ENTRY_TYPES:
+        kind = DEFAULT_TYPE
+    color = QColor(ENTRY_TYPES[kind][1])
+    pm = QPixmap(size, size)
+    pm.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+    # fondo redondeado suave
+    bg = QColor(color)
+    bg.setAlpha(45)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(bg)
+    p.drawRoundedRect(QRectF(0, 0, size, size), size * 0.28, size * 0.28)
+
+    pen = QPen(color, max(1.5, size * 0.07))
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+    p.setPen(pen)
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    s = size
+    m = s * 0.22
+
+    if kind == "email":
+        p.drawRoundedRect(QRectF(m, s * 0.30, s - 2 * m, s * 0.40), 3, 3)
+        p.drawLine(QPointF(m, s * 0.32), QPointF(s / 2, s * 0.52))
+        p.drawLine(QPointF(s - m, s * 0.32), QPointF(s / 2, s * 0.52))
+
+    elif kind == "banco":
+        roof = QPainterPath()
+        roof.moveTo(m, s * 0.40)
+        roof.lineTo(s / 2, s * 0.22)
+        roof.lineTo(s - m, s * 0.40)
+        roof.closeSubpath()
+        p.drawPath(roof)
+        for x in (0.32, 0.50, 0.68):
+            p.drawLine(QPointF(s * x, s * 0.46), QPointF(s * x, s * 0.70))
+        p.drawLine(QPointF(m, s * 0.76), QPointF(s - m, s * 0.76))
+
+    elif kind == "redes":
+        p.drawEllipse(QRectF(m, m, s - 2 * m, s - 2 * m))
+        font = QFont("Segoe UI", max(7, int(s * 0.36)), QFont.Weight.Bold)
+        p.setFont(font)
+        p.setPen(color)
+        p.drawText(QRectF(0, 0, s, s), Qt.AlignmentFlag.AlignCenter, "@")
+
+    elif kind == "trabajo":
+        p.drawRoundedRect(QRectF(m, s * 0.38, s - 2 * m, s * 0.40), 3, 3)
+        p.drawRoundedRect(QRectF(s * 0.38, s * 0.24, s * 0.24, s * 0.14), 2, 2)
+        p.drawLine(QPointF(m, s * 0.52), QPointF(s - m, s * 0.52))
+
+    elif kind == "compras":
+        cart = QPainterPath()
+        cart.moveTo(s * 0.14, s * 0.28)
+        cart.lineTo(s * 0.28, s * 0.28)
+        cart.lineTo(s * 0.36, s * 0.62)
+        cart.lineTo(s * 0.80, s * 0.62)
+        cart.lineTo(s * 0.88, s * 0.36)
+        cart.lineTo(s * 0.32, s * 0.36)
+        p.drawPath(cart)
+        p.setBrush(color)
+        p.drawEllipse(QPointF(s * 0.42, s * 0.78), s * 0.06, s * 0.06)
+        p.drawEllipse(QPointF(s * 0.74, s * 0.78), s * 0.06, s * 0.06)
+
+    elif kind == "juegos":
+        p.drawRoundedRect(QRectF(s * 0.12, s * 0.30, s * 0.76, s * 0.40), s * 0.18, s * 0.18)
+        p.drawLine(QPointF(s * 0.28, s * 0.50), QPointF(s * 0.40, s * 0.50))
+        p.drawLine(QPointF(s * 0.34, s * 0.44), QPointF(s * 0.34, s * 0.56))
+        p.setBrush(color)
+        p.drawEllipse(QPointF(s * 0.66, s * 0.46), s * 0.04, s * 0.04)
+        p.drawEllipse(QPointF(s * 0.74, s * 0.54), s * 0.04, s * 0.04)
+
+    else:  # otro: llave
+        p.drawEllipse(QPointF(s * 0.32, s * 0.50), s * 0.12, s * 0.12)
+        p.drawLine(QPointF(s * 0.44, s * 0.50), QPointF(s * 0.80, s * 0.50))
+        p.drawLine(QPointF(s * 0.70, s * 0.50), QPointF(s * 0.70, s * 0.62))
+        p.drawLine(QPointF(s * 0.78, s * 0.50), QPointF(s * 0.78, s * 0.60))
+
     p.end()
     return pm
 
@@ -229,6 +331,8 @@ class Vault:
             self.entries = json.loads(fernet.decrypt(data["data"].encode()))
         except InvalidToken:
             return False
+        for e in self.entries:  # compatibilidad con entradas antiguas sin tipo
+            e.setdefault("type", DEFAULT_TYPE)
         self.salt, self.token, self.fernet = salt, data["token"], fernet
         return True
 
@@ -323,6 +427,14 @@ class EntryDialog(QDialog):
         head.setObjectName("h2")
         root.addWidget(head)
 
+        root.addWidget(self._caption("Tipo de dato"))
+        self.type_in = QComboBox()
+        for key, (label, _color) in ENTRY_TYPES.items():
+            self.type_in.addItem(QIcon(make_type_icon(key, 22)), label, key)
+        idx = self.type_in.findData(self.entry.get("type", DEFAULT_TYPE))
+        self.type_in.setCurrentIndex(max(idx, 0))
+        root.addWidget(self.type_in)
+
         self.title_in = self._line("Título", self.entry.get("title", ""), root)
         self.user_in = self._line("Usuario", self.entry.get("username", ""), root)
 
@@ -403,6 +515,7 @@ class EntryDialog(QDialog):
             return
         self.result_data = {
             "id": self.entry.get("id") or secrets.token_hex(8),
+            "type": self.type_in.currentData() or DEFAULT_TYPE,
             "title": title,
             "username": self.user_in.text().strip(),
             "password": self.pw_in.text(),
@@ -675,7 +788,7 @@ class VaultPage(QWidget):
         brand = QLabel(vault.name)
         brand.setObjectName("brand")
         self.search = QLineEdit()
-        self.search.setPlaceholderText("Buscar por título, usuario o URL…")
+        self.search.setPlaceholderText("Buscar por título, usuario, URL o tipo…")
         self.search.textChanged.connect(self.refresh)
         add = QPushButton("+  Nueva")
         add.setObjectName("primary")
@@ -702,7 +815,11 @@ class VaultPage(QWidget):
         ll = QVBoxLayout(left)
         ll.setContentsMargins(12, 12, 12, 12)
         self.list = QListWidget()
-        self.list.currentItemChanged.connect(self._on_select)
+        self.list.setIconSize(QSize(28, 28))
+        self.list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.list.customContextMenuRequested.connect(self._list_menu)
+        self.list.itemClicked.connect(self._on_item_clicked)
+        self.list.currentItemChanged.connect(self._on_current_changed)
         ll.addWidget(self.list)
 
         right = QFrame()
@@ -730,13 +847,20 @@ class VaultPage(QWidget):
         q = self.search.text().strip().lower()
         self.list.blockSignals(True)
         self.list.clear()
-        items = sorted(
-            (e for e in self.vault.entries
-             if q in f"{e['title']} {e.get('username', '')} {e.get('url', '')}".lower()),
-            key=lambda e: e["title"].lower(),
-        )
+        items = []
+        for e in self.vault.entries:
+            t = e.get("type", DEFAULT_TYPE)
+            haystack = " ".join([
+                e.get("title", ""), e.get("username", ""),
+                e.get("url", ""), ENTRY_TYPES.get(t, ENTRY_TYPES[DEFAULT_TYPE])[0],
+            ]).lower()
+            if q in haystack:
+                items.append(e)
+        items.sort(key=lambda e: e["title"].lower())
         for e in items:
-            it = QListWidgetItem(f"{e['title']}\n{e.get('username', '') or '—'}")
+            t = e.get("type", DEFAULT_TYPE)
+            it = QListWidgetItem(QIcon(make_type_icon(t, 28)),
+                                 f"{e['title']}\n{e.get('username', '') or '—'}")
             it.setData(Qt.ItemDataRole.UserRole, e["id"])
             it.setSizeHint(QSize(0, 62))
             self.list.addItem(it)
@@ -744,9 +868,44 @@ class VaultPage(QWidget):
                 self.list.setCurrentItem(it)
         self.list.blockSignals(False)
 
-    def _on_select(self, current, _previous):
-        if current is not None:
-            self.show_entry(current.data(Qt.ItemDataRole.UserRole))
+    def _on_item_clicked(self, item):
+        self._open_item(item)
+
+    def _on_current_changed(self, current, _previous):
+        self._open_item(current)
+
+    def _open_item(self, item):
+        if item is None:
+            return
+        entry_id = item.data(Qt.ItemDataRole.UserRole)
+        if entry_id != self.selected:
+            self.show_entry(entry_id)
+
+    def _list_menu(self, pos):
+        item = self.list.itemAt(pos)
+        if item is None:
+            return
+        self.list.setCurrentItem(item)
+        entry_id = item.data(Qt.ItemDataRole.UserRole)
+        entry = self._find(entry_id)
+        if entry is None:
+            return
+        menu = QMenu(self)
+        menu.addAction("Ver", lambda: self.show_entry(entry_id))
+        menu.addAction("Editar", lambda: self.edit_entry(entry_id))
+        menu.addSeparator()
+        if entry.get("username"):
+            menu.addAction("Copiar usuario",
+                           lambda: self.win.copy_text(entry["username"], "Usuario copiado"))
+        if entry.get("password"):
+            menu.addAction("Copiar contraseña",
+                           lambda: self.win.copy_text(entry["password"], "Contraseña copiada"))
+        if entry.get("url"):
+            menu.addAction("Copiar URL",
+                           lambda: self.win.copy_text(entry["url"], "URL copiada"))
+        menu.addSeparator()
+        menu.addAction("Eliminar", lambda: self.delete_entry(entry_id))
+        menu.exec(self.list.viewport().mapToGlobal(pos))
 
     # --- detalle
     def show_empty(self):
@@ -771,9 +930,22 @@ class VaultPage(QWidget):
         fade_in(self.detail)
 
     def _build_detail(self, entry):
+        t = entry.get("type", DEFAULT_TYPE)
+        head = QHBoxLayout()
+        head.setSpacing(12)
+        icon = QLabel()
+        icon.setPixmap(make_type_icon(t, 44))
+        title_col = QVBoxLayout()
+        title_col.setSpacing(0)
         title = QLabel(entry["title"])
         title.setObjectName("h1")
-        self.detail_layout.addWidget(title)
+        kind = QLabel(ENTRY_TYPES.get(t, ENTRY_TYPES[DEFAULT_TYPE])[0].upper())
+        kind.setObjectName("caption")
+        title_col.addWidget(title)
+        title_col.addWidget(kind)
+        head.addWidget(icon)
+        head.addLayout(title_col, 1)
+        self.detail_layout.addLayout(head)
         self.detail_layout.addSpacing(8)
 
         self._row("Usuario", entry.get("username", ""), copy=True)

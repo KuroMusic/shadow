@@ -23,7 +23,9 @@ from PySide6.QtWidgets import (
 )
 
 APP_NAME = "Shadow"
-VAULT_DIR = Path.home() / ".shadow"
+APP_DIR = (Path(sys.executable).resolve().parent if getattr(sys, "frozen", False)
+           else Path(__file__).resolve().parent)
+VAULT_DIR = APP_DIR  # los perfiles se guardan junto a la aplicación
 VERIFY_TEXT = b"shadow-ok"
 SYMBOLS = "!@#$%^&*-_=+"
 DOT = "•" * 12
@@ -410,6 +412,73 @@ class EntryDialog(QDialog):
         self.accept()
 
 
+# ----------------------------------------------------------------- diálogo de borrado de perfil
+class DeleteProfileDialog(QDialog):
+    def __init__(self, parent, profile_name: str):
+        super().__init__(parent)
+        self.setObjectName("dialog")
+        self.setWindowTitle("Borrar perfil")
+        self.setMinimumWidth(440)
+        self.vault_path = VAULT_DIR / f"{profile_name}.shadow"
+        self.profile_name = profile_name
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(26, 24, 26, 22)
+        root.setSpacing(10)
+
+        head = QLabel("Borrar perfil")
+        head.setObjectName("h2")
+        warn = QLabel(f"Se eliminará «{profile_name}» con todas sus entradas. "
+                      "Esta acción no se puede deshacer.")
+        warn.setObjectName("notes")
+        warn.setWordWrap(True)
+        root.addWidget(head)
+        root.addWidget(warn)
+
+        cap = QLabel("CONTRASEÑA MAESTRA DEL PERFIL")
+        cap.setObjectName("caption")
+        root.addWidget(cap)
+        self.pw = QLineEdit()
+        self.pw.setEchoMode(QLineEdit.EchoMode.Password)
+        self.pw.setPlaceholderText("Escribe la contraseña para confirmar")
+        self.pw.returnPressed.connect(self._confirm)
+        root.addWidget(self.pw)
+
+        self.error = QLabel("")
+        self.error.setObjectName("error")
+        self.error.setWordWrap(True)
+        root.addWidget(self.error)
+
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        cancel = QPushButton("Cancelar")
+        cancel.setObjectName("ghost")
+        cancel.clicked.connect(self.reject)
+        delete = QPushButton("Borrar perfil")
+        delete.setObjectName("danger")
+        delete.clicked.connect(self._confirm)
+        buttons.addWidget(cancel)
+        buttons.addWidget(delete)
+        root.addLayout(buttons)
+
+    def _confirm(self):
+        vault = Vault(self.vault_path)
+        try:
+            ok = vault.unlock(self.pw.text())
+        except (OSError, ValueError, KeyError):
+            ok = False
+        if not ok:
+            self.pw.clear()
+            self.error.setText("Contraseña incorrecta. No se borró nada.")
+            return
+        try:
+            self.vault_path.unlink()
+        except OSError as ex:
+            QMessageBox.critical(self, "Error", f"No se pudo borrar:\n{ex}")
+            return
+        self.accept()
+
+
 # ----------------------------------------------------------------- pantalla de acceso
 class AuthPage(QWidget):
     unlocked = Signal(object)
@@ -498,13 +567,24 @@ class AuthPage(QWidget):
         self.pw.setPlaceholderText("Contraseña maestra")
         self.pw.setEchoMode(QLineEdit.EchoMode.Password)
         self.pw.returnPressed.connect(self._login)
+
         btn = QPushButton("Desbloquear")
         btn.setObjectName("primary")
         btn.setCursor(Qt.CursorShape.PointingHandCursor)
         btn.clicked.connect(self._login)
+
+        delete_btn = QPushButton("Borrar perfil")
+        delete_btn.setObjectName("danger")
+        delete_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        delete_btn.clicked.connect(self._delete_profile)
+
+        row = QHBoxLayout()
+        row.addWidget(btn, 1)
+        row.addWidget(delete_btn)
+
         self.form.addWidget(self.profile)
         self.form.addWidget(self.pw)
-        self.form.addWidget(btn)
+        self.form.addLayout(row)
         self.pw.setFocus()
 
     def _login(self):
@@ -519,6 +599,14 @@ class AuthPage(QWidget):
             self.pw.clear()
             self.error.setText("Contraseña incorrecta o perfil dañado")
             fade_in(self.error, 200)
+
+    def _delete_profile(self):
+        name = self.profile.currentText()
+        if not name:
+            return
+        dlg = DeleteProfileDialog(self, name)
+        if dlg.exec():
+            self.set_mode("login" if Vault.list_profiles() else "create")
 
     def _build_create(self):
         self.name_in = QLineEdit()

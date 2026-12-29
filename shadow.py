@@ -353,8 +353,12 @@ class Vault:
 
 # ----------------------------------------------------------------- utilidades UI
 def fade_in(widget: QWidget, duration: int = 260):
-    """Animación de aparición. Al terminar retira el efecto para que el widget
-    quede siempre totalmente visible."""
+    """Animación de aparición para formularios (no se usa en el panel de detalle).
+    Detiene la animación anterior antes de empezar otra, para que dos fades
+    no peleen por el mismo widget."""
+    old = getattr(widget, "_fade_anim", None)
+    if old is not None:
+        old.stop()
     effect = QGraphicsOpacityEffect(widget)
     widget.setGraphicsEffect(effect)
     anim = QPropertyAnimation(effect, b"opacity", widget)
@@ -364,9 +368,11 @@ def fade_in(widget: QWidget, duration: int = 260):
     anim.setEasingCurve(QEasingCurve.Type.OutCubic)
 
     def finish():
-        QTimer.singleShot(0, lambda: widget.setGraphicsEffect(None))
+        # solo quitamos el efecto si sigue siendo el nuestro
+        if widget.graphicsEffect() is effect:
+            widget.setGraphicsEffect(None)
 
-    anim.finished.connect(finish)
+    anim.finished.connect(lambda: QTimer.singleShot(0, finish))
     widget._fade_anim = anim  # mantener referencia viva
     anim.start()
     return anim
@@ -766,6 +772,148 @@ class AuthPage(QWidget):
         fade_in(self.error, 200)
 
 
+# ----------------------------------------------------------------- panel de detalle
+class EntryDetail(QWidget):
+    """Panel de detalle. Se crea de nuevo cada vez que cambia la selección.
+    Todos sus widgets y layouts tienen un padre explícito, así que no quedan
+    piezas huérfanas ni se borran por accidente."""
+
+    def __init__(self, page: "VaultPage", entry: dict | None):
+        super().__init__(page)
+        self.page = page
+        root = QVBoxLayout(self)
+        root.setContentsMargins(28, 24, 28, 24)
+        root.setSpacing(12)
+        if entry is None:
+            self._build_empty(root)
+        else:
+            self._build_entry(root, entry)
+
+    def _build_empty(self, root: QVBoxLayout):
+        root.addStretch(1)
+        logo = QLabel()
+        logo.setPixmap(make_logo(120))
+        logo.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        root.addWidget(logo)
+        lbl = QLabel("Selecciona una entrada o crea una nueva")
+        lbl.setObjectName("subtitle")
+        lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        root.addWidget(lbl)
+        root.addStretch(1)
+
+    def _build_entry(self, root: QVBoxLayout, entry: dict):
+        t = entry.get("type", DEFAULT_TYPE)
+
+        head = QHBoxLayout()
+        head.setSpacing(12)
+        icon = QLabel()
+        icon.setPixmap(make_type_icon(t, 44))
+        head.addWidget(icon)
+        titles = QVBoxLayout()
+        titles.setSpacing(0)
+        title = QLabel(entry["title"])
+        title.setObjectName("h1")
+        kind = QLabel(ENTRY_TYPES.get(t, ENTRY_TYPES[DEFAULT_TYPE])[0].upper())
+        kind.setObjectName("caption")
+        titles.addWidget(title)
+        titles.addWidget(kind)
+        head.addLayout(titles, 1)
+        root.addLayout(head)
+        root.addSpacing(8)
+
+        self._field(root, "Usuario", entry.get("username", ""), "Usuario copiado")
+        self._password_field(root, entry.get("password", ""))
+        self._field(root, "Sitio web", entry.get("url", ""), "URL copiada")
+
+        cap = QLabel("NOTAS")
+        cap.setObjectName("caption")
+        root.addWidget(cap)
+        notes = QLabel(entry.get("notes") or "—")
+        notes.setObjectName("notes")
+        notes.setWordWrap(True)
+        notes.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        root.addWidget(notes)
+        root.addStretch(1)
+
+        bar = QHBoxLayout()
+        edit = QPushButton("Editar")
+        edit.setObjectName("ghost")
+        edit.setCursor(Qt.CursorShape.PointingHandCursor)
+        edit.clicked.connect(lambda: self.page.edit_entry(entry["id"]))
+        delete = QPushButton("Eliminar")
+        delete.setObjectName("danger")
+        delete.setCursor(Qt.CursorShape.PointingHandCursor)
+        delete.clicked.connect(lambda: self.page.delete_entry(entry["id"]))
+        bar.addWidget(edit)
+        bar.addStretch(1)
+        bar.addWidget(delete)
+        root.addLayout(bar)
+
+    def _field(self, root: QVBoxLayout, label: str, value: str, copy_msg: str | None):
+        box = QFrame(self)
+        box.setObjectName("field")
+        h = QHBoxLayout(box)
+        h.setContentsMargins(16, 10, 12, 10)
+        h.setSpacing(10)
+        text = QWidget(box)
+        col = QVBoxLayout(text)
+        col.setContentsMargins(0, 0, 0, 0)
+        col.setSpacing(2)
+        cap = QLabel(label.upper(), text)
+        cap.setObjectName("caption")
+        val = QLabel(value or "—", text)
+        val.setObjectName("value")
+        val.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        col.addWidget(cap)
+        col.addWidget(val)
+        h.addWidget(text, 1)
+        if value and copy_msg:
+            btn = QPushButton("Copiar", box)
+            btn.setObjectName("ghost")
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.clicked.connect(lambda _=False, v=value: self.page.win.copy_text(v, copy_msg))
+            h.addWidget(btn)
+        root.addWidget(box)
+
+    def _password_field(self, root: QVBoxLayout, pw: str):
+        box = QFrame(self)
+        box.setObjectName("field")
+        h = QHBoxLayout(box)
+        h.setContentsMargins(16, 10, 12, 10)
+        h.setSpacing(10)
+        text = QWidget(box)
+        col = QVBoxLayout(text)
+        col.setContentsMargins(0, 0, 0, 0)
+        col.setSpacing(2)
+        cap = QLabel("CONTRASEÑA", text)
+        cap.setObjectName("caption")
+        val = QLabel(DOT if pw else "—", text)
+        val.setObjectName("value")
+        col.addWidget(cap)
+        col.addWidget(val)
+        h.addWidget(text, 1)
+
+        reveal = QPushButton("Ver", box)
+        reveal.setObjectName("ghost")
+        reveal.setCheckable(True)
+        reveal.setCursor(Qt.CursorShape.PointingHandCursor)
+
+        def toggle(on: bool):
+            if pw:
+                val.setText(pw if on else DOT)
+            reveal.setText("Ocultar" if on else "Ver")
+
+        reveal.toggled.connect(toggle)
+        h.addWidget(reveal)
+        if pw:
+            copy = QPushButton("Copiar", box)
+            copy.setObjectName("ghost")
+            copy.setCursor(Qt.CursorShape.PointingHandCursor)
+            copy.clicked.connect(lambda _=False, v=pw: self.page.win.copy_text(v, "Contraseña copiada"))
+            h.addWidget(copy)
+        root.addWidget(box)
+
+
 # ----------------------------------------------------------------- pantalla principal
 class VaultPage(QWidget):
     def __init__(self, vault: Vault, window: "ShadowWindow"):
@@ -824,13 +972,9 @@ class VaultPage(QWidget):
 
         right = QFrame()
         right.setObjectName("card")
-        rl = QVBoxLayout(right)
-        rl.setContentsMargins(0, 0, 0, 0)
-        self.detail = QWidget()
-        self.detail_layout = QVBoxLayout(self.detail)
-        self.detail_layout.setContentsMargins(28, 24, 28, 24)
-        self.detail_layout.setSpacing(12)
-        rl.addWidget(self.detail)
+        self.right_layout = QVBoxLayout(right)
+        self.right_layout.setContentsMargins(0, 0, 0, 0)
+        self.detail: EntryDetail | None = None
 
         body.addWidget(left)
         body.addWidget(right, 1)
@@ -908,16 +1052,21 @@ class VaultPage(QWidget):
         menu.exec(self.list.viewport().mapToGlobal(pos))
 
     # --- detalle
+    def _set_detail(self, entry: dict | None):
+        """Reemplaza el panel de detalle por uno nuevo."""
+        new = EntryDetail(self, entry)
+        if self.detail is not None:
+            old = self.detail
+            self.right_layout.replaceWidget(old, new)
+            old.hide()
+            old.deleteLater()
+        else:
+            self.right_layout.addWidget(new)
+        self.detail = new
+
     def show_empty(self):
         self.selected = None
-        clear_layout(self.detail_layout)
-        self.detail_layout.addStretch(1)
-        self.detail_layout.addWidget(make_logo_label(120), alignment=Qt.AlignmentFlag.AlignCenter)
-        lbl = QLabel("Selecciona una entrada o crea una nueva")
-        lbl.setObjectName("subtitle")
-        lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.detail_layout.addWidget(lbl)
-        self.detail_layout.addStretch(1)
+        self._set_detail(None)
 
     def show_entry(self, entry_id):
         entry = self._find(entry_id)
@@ -925,113 +1074,7 @@ class VaultPage(QWidget):
             self.show_empty()
             return
         self.selected = entry_id
-        clear_layout(self.detail_layout)
-        self._build_detail(entry)
-        fade_in(self.detail)
-
-    def _build_detail(self, entry):
-        t = entry.get("type", DEFAULT_TYPE)
-        head = QHBoxLayout()
-        head.setSpacing(12)
-        icon = QLabel()
-        icon.setPixmap(make_type_icon(t, 44))
-        title_col = QVBoxLayout()
-        title_col.setSpacing(0)
-        title = QLabel(entry["title"])
-        title.setObjectName("h1")
-        kind = QLabel(ENTRY_TYPES.get(t, ENTRY_TYPES[DEFAULT_TYPE])[0].upper())
-        kind.setObjectName("caption")
-        title_col.addWidget(title)
-        title_col.addWidget(kind)
-        head.addWidget(icon)
-        head.addLayout(title_col, 1)
-        self.detail_layout.addLayout(head)
-        self.detail_layout.addSpacing(8)
-
-        self._row("Usuario", entry.get("username", ""), copy=True)
-        self._password_row(entry.get("password", ""))
-        self._row("Sitio web", entry.get("url", ""), copy=True)
-
-        cap = QLabel("NOTAS")
-        cap.setObjectName("caption")
-        self.detail_layout.addWidget(cap)
-        notes = QLabel(entry.get("notes") or "—")
-        notes.setObjectName("notes")
-        notes.setWordWrap(True)
-        notes.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.detail_layout.addWidget(notes)
-        self.detail_layout.addStretch(1)
-
-        bar = QHBoxLayout()
-        edit = QPushButton("Editar")
-        edit.setObjectName("ghost")
-        edit.setCursor(Qt.CursorShape.PointingHandCursor)
-        edit.clicked.connect(lambda: self.edit_entry(entry["id"]))
-        delete = QPushButton("Eliminar")
-        delete.setObjectName("danger")
-        delete.setCursor(Qt.CursorShape.PointingHandCursor)
-        delete.clicked.connect(lambda: self.delete_entry(entry["id"]))
-        bar.addWidget(edit)
-        bar.addStretch(1)
-        bar.addWidget(delete)
-        self.detail_layout.addLayout(bar)
-
-    def _field_box(self):
-        box = QFrame()
-        box.setObjectName("field")
-        h = QHBoxLayout(box)
-        h.setContentsMargins(16, 10, 12, 10)
-        h.setSpacing(10)
-        col = QVBoxLayout()
-        col.setSpacing(2)
-        self.detail_layout.addWidget(box)
-        return box, h, col
-
-    def _row(self, label, value, copy=False):
-        box, h, col = self._field_box()
-        cap = QLabel(label.upper())
-        cap.setObjectName("caption")
-        val = QLabel(value or "—")
-        val.setObjectName("value")
-        val.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        col.addWidget(cap)
-        col.addWidget(val)
-        h.addLayout(col, 1)
-        if copy and value:
-            btn = QPushButton("Copiar")
-            btn.setObjectName("ghost")
-            btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn.clicked.connect(lambda _=False, v=value: self.win.copy_text(v, "Copiado"))
-            h.addWidget(btn)
-
-    def _password_row(self, pw):
-        box, h, col = self._field_box()
-        cap = QLabel("CONTRASEÑA")
-        cap.setObjectName("caption")
-        val = QLabel(DOT if pw else "—")
-        val.setObjectName("value")
-        col.addWidget(cap)
-        col.addWidget(val)
-        h.addLayout(col, 1)
-
-        reveal = QPushButton("Ver")
-        reveal.setObjectName("ghost")
-        reveal.setCheckable(True)
-        reveal.setCursor(Qt.CursorShape.PointingHandCursor)
-
-        def toggle(on: bool):
-            if pw:
-                val.setText(pw if on else DOT)
-            reveal.setText("Ocultar" if on else "Ver")
-
-        reveal.toggled.connect(toggle)
-        h.addWidget(reveal)
-        if pw:
-            copy = QPushButton("Copiar")
-            copy.setObjectName("ghost")
-            copy.setCursor(Qt.CursorShape.PointingHandCursor)
-            copy.clicked.connect(lambda _=False, v=pw: self.win.copy_text(v, "Contraseña copiada"))
-            h.addWidget(copy)
+        self._set_detail(entry)
 
     # --- acciones
     def _persist(self):
@@ -1080,12 +1123,6 @@ class VaultPage(QWidget):
         self.win.toast("Entrada eliminada")
 
 
-def make_logo_label(size: int) -> QLabel:
-    lbl = QLabel()
-    lbl.setPixmap(make_logo(size))
-    return lbl
-
-
 # ----------------------------------------------------------------- ventana principal
 class ShadowWindow(QMainWindow):
     def __init__(self):
@@ -1129,7 +1166,14 @@ class ShadowWindow(QMainWindow):
     def lock(self):
         self.show_auth()
 
+    def _stop_toast_anims(self):
+        for name in ("_move_anim", "_fade"):
+            anim = getattr(self, name, None)
+            if anim is not None:
+                anim.stop()
+
     def toast(self, text: str):
+        self._stop_toast_anims()
         self.toast_label.setText(text)
         self.toast_label.adjustSize()
         x = (self.width() - self.toast_label.width()) // 2
@@ -1137,6 +1181,7 @@ class ShadowWindow(QMainWindow):
         self.toast_label.move(x, y + 16)
         self.toast_label.raise_()
         self.toast_label.show()
+        self.toast_effect.setOpacity(0.0)
 
         self._move_anim = QPropertyAnimation(self.toast_label, b"pos", self)
         self._move_anim.setDuration(300)
@@ -1153,6 +1198,7 @@ class ShadowWindow(QMainWindow):
         self.toast_timer.start(2200)
 
     def _toast_out(self):
+        self._stop_toast_anims()
         self._fade = QPropertyAnimation(self.toast_effect, b"opacity", self)
         self._fade.setDuration(250)
         self._fade.setStartValue(1.0)

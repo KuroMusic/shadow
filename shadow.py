@@ -13,13 +13,13 @@ from cryptography.fernet import Fernet, InvalidToken
 from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 from PySide6.QtCore import (QEasingCurve, QPoint, QPointF, QPropertyAnimation,
                             QRectF, QSize, Qt, QTimer, Signal)
-from PySide6.QtGui import (QColor, QFont, QIcon, QLinearGradient, QPainter,
-                           QPainterPath, QPen, QPixmap, QRadialGradient)
+from PySide6.QtGui import (QColor, QFont, QFontDatabase, QIcon, QLinearGradient,
+                           QPainter, QPainterPath, QPen, QPixmap, QRadialGradient)
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QDialog, QFrame, QGraphicsDropShadowEffect,
     QGraphicsOpacityEffect, QHBoxLayout, QLabel, QLineEdit, QListWidget,
     QListWidgetItem, QMainWindow, QMenu, QMessageBox, QProgressBar, QPushButton,
-    QStackedWidget, QTextEdit, QVBoxLayout, QWidget,
+    QScrollArea, QStackedWidget, QTextEdit, QVBoxLayout, QWidget,
 )
 
 APP_NAME = "Shadow"
@@ -30,7 +30,7 @@ VERIFY_TEXT = b"shadow-ok"
 SYMBOLS = "!@#$%^&*-_=+"
 DOT = "•" * 12
 
-# tipo de dato -> (nombre, color del icono)
+# tipo de dato de la entrada -> (nombre, color del icono)
 ENTRY_TYPES = {
     "email": ("Correo", "#38bdf8"),
     "banco": ("Banco", "#00f5d4"),
@@ -42,6 +42,14 @@ ENTRY_TYPES = {
 }
 DEFAULT_TYPE = "otro"
 
+# campo adicional -> (nombre sugerido, color del icono)
+FIELD_KINDS = {
+    "correo": ("Correo electrónico", "#38bdf8"),
+    "telefono": ("Teléfono", "#00f5d4"),
+    "usuario": ("Usuario", "#feca57"),
+    "otro": ("Otro", "#7fa4d6"),
+}
+
 STRENGTH_INFO = {
     0: ("Muy débil", "#ff4d6d"),
     1: ("Muy débil", "#ff4d6d"),
@@ -51,8 +59,10 @@ STRENGTH_INFO = {
     5: ("Fuerte", "#00f5d4"),
 }
 
+# La familia de letra se elige en tiempo de ejecución (ver pick_font_family).
+# Aquí solo van tamaños, pesos y colores para que la jerarquía sea clara.
 STYLE = """
-* { font-family: "Segoe UI", "Inter", "Ubuntu", "Helvetica", sans-serif; font-size: 14px; color: #e3f2ff; }
+* { font-size: 14px; color: #e3f2ff; }
 QMainWindow#main, QDialog#dialog {
     background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #02050e, stop:0.5 #061233, stop:1 #0a2358);
 }
@@ -67,15 +77,15 @@ QFrame#field {
     border: 1px solid rgba(0, 200, 255, 0.12);
     border-radius: 12px;
 }
-QLabel#title { font-size: 34px; font-weight: 800; color: #e6fbff; }
-QLabel#h1 { font-size: 24px; font-weight: 700; color: #ffffff; }
-QLabel#h2 { font-size: 18px; font-weight: 700; color: #ffffff; }
-QLabel#brand { font-size: 17px; font-weight: 800; color: #e6fbff; }
-QLabel#subtitle { color: #7fa4d6; }
-QLabel#caption { color: #5f86b8; font-size: 11px; font-weight: 700; }
-QLabel#value { font-size: 15px; color: #f0faff; }
-QLabel#notes { color: #cfe3ff; }
-QLabel#error { color: #ff6b8a; }
+QLabel#title { font-size: 36px; font-weight: 800; color: #e6fbff; }
+QLabel#h1 { font-size: 26px; font-weight: 700; color: #ffffff; }
+QLabel#h2 { font-size: 19px; font-weight: 700; color: #ffffff; }
+QLabel#brand { font-size: 18px; font-weight: 700; color: #e6fbff; }
+QLabel#subtitle { font-size: 13px; color: #7fa4d6; }
+QLabel#caption { font-size: 11px; font-weight: 700; color: #6f96c8; }
+QLabel#value { font-size: 16px; font-weight: 500; color: #f0faff; }
+QLabel#notes { font-size: 15px; color: #cfe3ff; }
+QLabel#error { font-size: 13px; color: #ff6b8a; }
 QLabel#toast {
     background: #0a1a3d; border: 1px solid #00c8ff; border-radius: 12px;
     padding: 10px 18px; color: #e6fbff; font-weight: 600;
@@ -133,6 +143,17 @@ QMessageBox { background: #0a1a3d; }
 """
 
 
+def pick_font_family() -> str:
+    """Elige la primera tipografía moderna que exista en el sistema."""
+    preferred = ("Segoe UI Variable Text", "Segoe UI", "Inter", "Ubuntu",
+                 "Helvetica Neue", "Arial")
+    available = set(QFontDatabase.families())
+    for name in preferred:
+        if name in available:
+            return name
+    return QApplication.font().family()
+
+
 # ----------------------------------------------------------------- logo
 def make_logo(size: int = 96) -> QPixmap:
     """Escudo neón azul con la letra S, dibujado por código (sin archivos externos)."""
@@ -174,7 +195,7 @@ def make_logo(size: int = 96) -> QPixmap:
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawPath(path)
 
-    font = QFont("Segoe UI", max(8, int(size * 0.24)), QFont.Weight.Black)
+    font = QFont(QApplication.font().family(), max(8, int(size * 0.24)), QFont.Weight.Black)
     p.setFont(font)
     p.setPen(QColor(150, 240, 255))
     p.drawText(QRectF(0, 0, size, size), Qt.AlignmentFlag.AlignCenter, "S")
@@ -182,29 +203,32 @@ def make_logo(size: int = 96) -> QPixmap:
     return pm
 
 
-# ----------------------------------------------------------------- iconos por tipo
-def make_type_icon(kind: str, size: int = 32) -> QPixmap:
-    """Icono dibujado con código para cada tipo de dato."""
-    if kind not in ENTRY_TYPES:
-        kind = DEFAULT_TYPE
-    color = QColor(ENTRY_TYPES[kind][1])
+def _icon_background(size: int, color: QColor) -> tuple[QPixmap, QPainter, QPen]:
+    """Base común de los iconos: fondo redondeado suave y pluma del trazo."""
     pm = QPixmap(size, size)
     pm.fill(Qt.GlobalColor.transparent)
     p = QPainter(pm)
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
-
-    # fondo redondeado suave
     bg = QColor(color)
     bg.setAlpha(45)
     p.setPen(Qt.PenStyle.NoPen)
     p.setBrush(bg)
     p.drawRoundedRect(QRectF(0, 0, size, size), size * 0.28, size * 0.28)
-
     pen = QPen(color, max(1.5, size * 0.07))
     pen.setCapStyle(Qt.PenCapStyle.RoundCap)
     pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
     p.setPen(pen)
     p.setBrush(Qt.BrushStyle.NoBrush)
+    return pm, p, pen
+
+
+# ----------------------------------------------------------------- iconos por tipo de entrada
+def make_type_icon(kind: str, size: int = 32) -> QPixmap:
+    """Icono dibujado con código para cada tipo de entrada."""
+    if kind not in ENTRY_TYPES:
+        kind = DEFAULT_TYPE
+    color = QColor(ENTRY_TYPES[kind][1])
+    pm, p, _pen = _icon_background(size, color)
     s = size
     m = s * 0.22
 
@@ -226,7 +250,7 @@ def make_type_icon(kind: str, size: int = 32) -> QPixmap:
 
     elif kind == "redes":
         p.drawEllipse(QRectF(m, m, s - 2 * m, s - 2 * m))
-        font = QFont("Segoe UI", max(7, int(s * 0.36)), QFont.Weight.Bold)
+        font = QFont(QApplication.font().family(), max(7, int(s * 0.36)), QFont.Weight.Bold)
         p.setFont(font)
         p.setPen(color)
         p.drawText(QRectF(0, 0, s, s), Qt.AlignmentFlag.AlignCenter, "@")
@@ -262,6 +286,48 @@ def make_type_icon(kind: str, size: int = 32) -> QPixmap:
         p.drawLine(QPointF(s * 0.44, s * 0.50), QPointF(s * 0.80, s * 0.50))
         p.drawLine(QPointF(s * 0.70, s * 0.50), QPointF(s * 0.70, s * 0.62))
         p.drawLine(QPointF(s * 0.78, s * 0.50), QPointF(s * 0.78, s * 0.60))
+
+    p.end()
+    return pm
+
+
+# ----------------------------------------------------------------- iconos de campos adicionales
+def make_field_icon(kind: str, size: int = 28) -> QPixmap:
+    """Icono para cada tipo de campo adicional: correo, teléfono, usuario u otro."""
+    if kind not in FIELD_KINDS:
+        kind = "otro"
+    color = QColor(FIELD_KINDS[kind][1])
+    pm, p, _pen = _icon_background(size, color)
+    s = size
+
+    if kind == "correo":
+        p.drawRoundedRect(QRectF(s * 0.22, s * 0.30, s * 0.56, s * 0.40), 3, 3)
+        p.drawLine(QPointF(s * 0.24, s * 0.32), QPointF(s * 0.50, s * 0.52))
+        p.drawLine(QPointF(s * 0.76, s * 0.32), QPointF(s * 0.50, s * 0.52))
+
+    elif kind == "telefono":
+        p.drawRoundedRect(QRectF(s * 0.32, s * 0.20, s * 0.36, s * 0.60), 4, 4)
+        p.setBrush(color)
+        p.drawEllipse(QPointF(s * 0.50, s * 0.70), s * 0.035, s * 0.035)
+
+    elif kind == "usuario":
+        p.drawEllipse(QPointF(s * 0.50, s * 0.38), s * 0.12, s * 0.12)
+        shoulders = QPainterPath()
+        shoulders.moveTo(s * 0.28, s * 0.76)
+        shoulders.quadTo(s * 0.50, s * 0.42, s * 0.72, s * 0.76)
+        p.drawPath(shoulders)
+
+    else:  # otro: etiqueta
+        tag = QPainterPath()
+        tag.moveTo(s * 0.22, s * 0.28)
+        tag.lineTo(s * 0.56, s * 0.28)
+        tag.lineTo(s * 0.78, s * 0.50)
+        tag.lineTo(s * 0.56, s * 0.72)
+        tag.lineTo(s * 0.22, s * 0.72)
+        tag.closeSubpath()
+        p.drawPath(tag)
+        p.setBrush(color)
+        p.drawEllipse(QPointF(s * 0.34, s * 0.50), s * 0.035, s * 0.035)
 
     p.end()
     return pm
@@ -331,8 +397,9 @@ class Vault:
             self.entries = json.loads(fernet.decrypt(data["data"].encode()))
         except InvalidToken:
             return False
-        for e in self.entries:  # compatibilidad con entradas antiguas sin tipo
+        for e in self.entries:  # compatibilidad con entradas antiguas
             e.setdefault("type", DEFAULT_TYPE)
+            e.setdefault("fields", [])
         self.salt, self.token, self.fernet = salt, data["token"], fernet
         return True
 
@@ -421,9 +488,10 @@ class EntryDialog(QDialog):
         super().__init__(parent)
         self.setObjectName("dialog")
         self.setWindowTitle("Entrada")
-        self.setMinimumWidth(480)
+        self.setMinimumWidth(500)
         self.entry = entry or {}
         self.result_data: dict | None = None
+        self.field_rows: list[dict] = []
 
         root = QVBoxLayout(self)
         root.setContentsMargins(26, 24, 26, 22)
@@ -433,7 +501,7 @@ class EntryDialog(QDialog):
         head.setObjectName("h2")
         root.addWidget(head)
 
-        root.addWidget(self._caption("Tipo de dato"))
+        root.addWidget(self._caption("Tipo de entrada"))
         self.type_in = QComboBox()
         for key, (label, _color) in ENTRY_TYPES.items():
             self.type_in.addItem(QIcon(make_type_icon(key, 22)), label, key)
@@ -467,6 +535,29 @@ class EntryDialog(QDialog):
         root.addWidget(self.meter)
         root.addWidget(self.meter_label)
         update_meter(self.meter, self.meter_label, self.pw_in.text())
+
+        # --- campos adicionales, justo debajo de la contraseña
+        add_field = QPushButton("+  Agregar campo")
+        add_field.setObjectName("ghost")
+        add_field.setCursor(Qt.CursorShape.PointingHandCursor)
+        add_field.clicked.connect(lambda: self._add_field_row())
+        root.addWidget(add_field)
+
+        self.fields_scroll = QScrollArea()
+        self.fields_scroll.setWidgetResizable(True)
+        self.fields_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.fields_scroll.setMaximumHeight(220)
+        host = QWidget()
+        self.fields_layout = QVBoxLayout(host)
+        self.fields_layout.setContentsMargins(0, 0, 0, 0)
+        self.fields_layout.setSpacing(8)
+        self.fields_layout.addStretch(1)
+        self.fields_scroll.setWidget(host)
+        self.fields_scroll.setVisible(False)
+        root.addWidget(self.fields_scroll)
+
+        for f in self.entry.get("fields", []):
+            self._add_field_row(f.get("kind"), f.get("label", ""), f.get("value", ""))
 
         self.url_in = self._line("URL", self.entry.get("url", ""), root)
 
@@ -514,6 +605,74 @@ class EntryDialog(QDialog):
         self.pw_in.setEchoMode(QLineEdit.EchoMode.Normal if on else QLineEdit.EchoMode.Password)
         self.reveal_btn.setText("Ocultar" if on else "Ver")
 
+    # --- campos adicionales
+    def _add_field_row(self, kind: str | None = None, label: str = "", value: str = ""):
+        kind = kind if kind in FIELD_KINDS else "correo"
+        frame = QFrame()
+        frame.setObjectName("field")
+        h = QHBoxLayout(frame)
+        h.setContentsMargins(10, 8, 10, 8)
+        h.setSpacing(8)
+
+        kind_in = QComboBox()
+        for key, (name, _color) in FIELD_KINDS.items():
+            kind_in.addItem(QIcon(make_field_icon(key, 20)), name, key)
+        kind_in.setCurrentIndex(max(kind_in.findData(kind), 0))
+
+        label_in = QLineEdit(label)
+        label_in.setPlaceholderText("Nombre del campo")
+        value_in = QLineEdit(value)
+        value_in.setPlaceholderText("Valor")
+        remove = QPushButton("✕")
+        remove.setObjectName("danger")
+        remove.setCursor(Qt.CursorShape.PointingHandCursor)
+        remove.setFixedWidth(40)
+
+        h.addWidget(kind_in)
+        h.addWidget(label_in, 1)
+        h.addWidget(value_in, 2)
+        h.addWidget(remove)
+
+        row = {"frame": frame, "kind": kind_in, "label": label_in,
+               "value": value_in, "default": ""}
+        if not label:
+            default = FIELD_KINDS[kind][0]
+            label_in.setText(default)
+            row["default"] = default
+        kind_in.currentIndexChanged.connect(lambda _i, r=row: self._on_kind_changed(r))
+        remove.clicked.connect(lambda _=False, r=row: self._remove_field_row(r))
+
+        self.fields_layout.insertWidget(self.fields_layout.count() - 1, frame)
+        self.field_rows.append(row)
+        self.fields_scroll.setVisible(True)
+        value_in.setFocus()
+
+    def _on_kind_changed(self, row: dict):
+        """Si el nombre del campo no fue escrito a mano, lo cambia por el sugerido del nuevo tipo."""
+        new_default = FIELD_KINDS[row["kind"].currentData()][0]
+        if row["label"].text().strip() in ("", row["default"]):
+            row["label"].setText(new_default)
+            row["default"] = new_default
+
+    def _remove_field_row(self, row: dict):
+        self.fields_layout.removeWidget(row["frame"])
+        row["frame"].hide()
+        row["frame"].deleteLater()
+        if row in self.field_rows:
+            self.field_rows.remove(row)
+        self.fields_scroll.setVisible(bool(self.field_rows))
+
+    def _collect_fields(self) -> list[dict]:
+        out = []
+        for r in self.field_rows:
+            value = r["value"].text().strip()
+            if not value:
+                continue  # campos vacíos no se guardan
+            kind = r["kind"].currentData() or "otro"
+            label = r["label"].text().strip() or FIELD_KINDS[kind][0]
+            out.append({"kind": kind, "label": label, "value": value})
+        return out
+
     def _save(self):
         title = self.title_in.text().strip()
         if not title:
@@ -525,6 +684,7 @@ class EntryDialog(QDialog):
             "title": title,
             "username": self.user_in.text().strip(),
             "password": self.pw_in.text(),
+            "fields": self._collect_fields(),
             "url": self.url_in.text().strip(),
             "notes": self.notes_in.toPlainText().strip(),
         }
@@ -821,8 +981,11 @@ class EntryDetail(QWidget):
         root.addLayout(head)
         root.addSpacing(8)
 
-        self._field(root, "Usuario", entry.get("username", ""), "Usuario copiado")
+        self._field(root, "Usuario", entry.get("username", ""), "Usuario copiado", icon_kind="usuario")
         self._password_field(root, entry.get("password", ""))
+        for f in entry.get("fields", []):
+            self._field(root, f.get("label", ""), f.get("value", ""),
+                        f"{f.get('label', 'Campo')} copiado", icon_kind=f.get("kind"))
         self._field(root, "Sitio web", entry.get("url", ""), "URL copiada")
 
         cap = QLabel("NOTAS")
@@ -849,12 +1012,21 @@ class EntryDetail(QWidget):
         bar.addWidget(delete)
         root.addLayout(bar)
 
-    def _field(self, root: QVBoxLayout, label: str, value: str, copy_msg: str | None):
+    def _field(self, root: QVBoxLayout, label: str, value: str, copy_msg: str | None,
+               icon_kind: str | None = None):
         box = QFrame(self)
         box.setObjectName("field")
         h = QHBoxLayout(box)
         h.setContentsMargins(16, 10, 12, 10)
-        h.setSpacing(10)
+        h.setSpacing(12)
+
+        # el icono ocupa siempre su espacio, así todos los textos quedan alineados
+        ic = QLabel(box)
+        ic.setFixedSize(28, 28)
+        if icon_kind:
+            ic.setPixmap(make_field_icon(icon_kind, 28))
+        h.addWidget(ic)
+
         text = QWidget(box)
         col = QVBoxLayout(text)
         col.setContentsMargins(0, 0, 0, 0)
@@ -880,7 +1052,12 @@ class EntryDetail(QWidget):
         box.setObjectName("field")
         h = QHBoxLayout(box)
         h.setContentsMargins(16, 10, 12, 10)
-        h.setSpacing(10)
+        h.setSpacing(12)
+
+        ic = QLabel(box)
+        ic.setFixedSize(28, 28)
+        h.addWidget(ic)
+
         text = QWidget(box)
         col = QVBoxLayout(text)
         col.setContentsMargins(0, 0, 0, 0)
@@ -936,7 +1113,7 @@ class VaultPage(QWidget):
         brand = QLabel(vault.name)
         brand.setObjectName("brand")
         self.search = QLineEdit()
-        self.search.setPlaceholderText("Buscar por título, usuario, URL o tipo…")
+        self.search.setPlaceholderText("Buscar por título, usuario, URL, tipo o campos…")
         self.search.textChanged.connect(self.refresh)
         add = QPushButton("+  Nueva")
         add.setObjectName("primary")
@@ -994,11 +1171,14 @@ class VaultPage(QWidget):
         items = []
         for e in self.vault.entries:
             t = e.get("type", DEFAULT_TYPE)
-            haystack = " ".join([
-                e.get("title", ""), e.get("username", ""),
-                e.get("url", ""), ENTRY_TYPES.get(t, ENTRY_TYPES[DEFAULT_TYPE])[0],
-            ]).lower()
-            if q in haystack:
+            parts = [
+                e.get("title", ""), e.get("username", ""), e.get("url", ""),
+                ENTRY_TYPES.get(t, ENTRY_TYPES[DEFAULT_TYPE])[0],
+            ]
+            for f in e.get("fields", []):
+                parts.append(f.get("label", ""))
+                parts.append(f.get("value", ""))
+            if q in " ".join(parts).lower():
                 items.append(e)
         items.sort(key=lambda e: e["title"].lower())
         for e in items:
@@ -1220,6 +1400,7 @@ class ShadowWindow(QMainWindow):
 if __name__ == "__main__":
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
+    app.setFont(QFont(pick_font_family(), 10))
     app.setStyleSheet(STYLE)
     window = ShadowWindow()
     window.show()

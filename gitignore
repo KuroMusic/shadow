@@ -1,0 +1,12 @@
+# Perfiles cifrados del usuario: nunca subir al repositorio
+*.shadow
+*.tmp
+
+# Compilación y entorno
+__pycache__/
+*.pyc
+build/
+dist/
+*.spec
+.venv/
+venv/

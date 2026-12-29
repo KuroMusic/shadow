@@ -16,7 +16,7 @@ from PySide6.QtCore import (QEasingCurve, QPoint, QPointF, QPropertyAnimation,
 from PySide6.QtGui import (QColor, QFont, QFontDatabase, QIcon, QLinearGradient,
                            QPainter, QPainterPath, QPen, QPixmap, QRadialGradient)
 from PySide6.QtWidgets import (
-    QApplication, QComboBox, QDialog, QFrame, QGraphicsDropShadowEffect,
+    QApplication, QColorDialog, QComboBox, QDialog, QFrame, QGraphicsDropShadowEffect,
     QGraphicsOpacityEffect, QHBoxLayout, QLabel, QLineEdit, QListWidget,
     QListWidgetItem, QMainWindow, QMenu, QMessageBox, QProgressBar, QPushButton,
     QScrollArea, QStackedWidget, QTextEdit, QVBoxLayout, QWidget,
@@ -29,6 +29,7 @@ VAULT_DIR = APP_DIR  # los perfiles se guardan junto a la aplicación
 VERIFY_TEXT = b"shadow-ok"
 SYMBOLS = "!@#$%^&*-_=+"
 DOT = "•" * 12
+CUSTOM_BG = "__custom__"
 
 # tipo de dato de la entrada -> (nombre, color del icono)
 ENTRY_TYPES = {
@@ -50,6 +51,19 @@ FIELD_KINDS = {
     "otro": ("Otro", "#7fa4d6"),
 }
 
+# fondos predefinidos para la información de una entrada ("" = predeterminado)
+BG_PRESETS = [
+    ("Predeterminado", ""),
+    ("Azul marino", "#14305e"),
+    ("Verde bosque", "#14402f"),
+    ("Morado", "#3d2466"),
+    ("Vino", "#4a1d2e"),
+    ("Ámbar", "#5a4215"),
+    ("Gris", "#2e3440"),
+    ("Crema", "#f4ecd8"),
+    ("Blanco", "#ffffff"),
+]
+
 STRENGTH_INFO = {
     0: ("Muy débil", "#ff4d6d"),
     1: ("Muy débil", "#ff4d6d"),
@@ -59,14 +73,15 @@ STRENGTH_INFO = {
     5: ("Fuerte", "#00f5d4"),
 }
 
-# La familia de letra se elige en tiempo de ejecución (ver pick_font_family).
-# Aquí solo van tamaños, pesos y colores para que la jerarquía sea clara.
+# La familia de letra se elige al arrancar (ver pick_font_family).
+# Aquí solo van tamaños, pesos y colores para una jerarquía clara.
 STYLE = """
 * { font-size: 14px; color: #e3f2ff; }
 QMainWindow#main, QDialog#dialog {
     background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #02050e, stop:0.5 #061233, stop:1 #0a2358);
 }
 QWidget { background: transparent; }
+QScrollArea { background: transparent; border: none; }
 QFrame#card {
     background: rgba(10, 26, 66, 0.55);
     border: 1px solid rgba(0, 200, 255, 0.22);
@@ -152,6 +167,37 @@ def pick_font_family() -> str:
         if name in available:
             return name
     return QApplication.font().family()
+
+
+def wrap_text(text: str) -> str:
+    """Permite que correos, URLs y textos largos se partan en varias líneas
+    sin salirse de la tarjeta. Solo afecta a lo que se ve: al copiar se usa el valor original."""
+    for ch in "@./-_?&=:":
+        text = text.replace(ch, ch + "\u200b")
+    return text
+
+
+def _is_light(hex_color: str) -> bool:
+    c = QColor(hex_color)
+    lum = 0.2126 * c.redF() + 0.7152 * c.greenF() + 0.0722 * c.blueF()
+    return lum > 0.6
+
+
+def box_style(bg: str) -> str:
+    """Estilo de la tarjeta de información con el color elegido.
+    El texto cambia a oscuro o claro según el fondo, para que siempre se lea."""
+    if not bg:
+        return ""
+    dark_text = _is_light(bg)
+    fg = "#0a1a2e" if dark_text else "#f0faff"
+    cap = "#3a5a80" if dark_text else "#9fc3ea"
+    border = "rgba(0, 0, 0, 0.18)" if dark_text else "rgba(255, 255, 255, 0.12)"
+    return (
+        f"QFrame#field {{ background: {bg}; border: 1px solid {border}; border-radius: 12px; }}"
+        f"QLabel {{ color: {fg}; background: transparent; }}"
+        f"QLabel#caption {{ color: {cap}; }}"
+        f"QPushButton {{ color: {fg}; }}"
+    )
 
 
 # ----------------------------------------------------------------- logo
@@ -333,6 +379,23 @@ def make_field_icon(kind: str, size: int = 28) -> QPixmap:
     return pm
 
 
+def make_lock_icon(size: int = 28, color: str = "#00f5d4") -> QPixmap:
+    """Icono de candado para la contraseña."""
+    pm, p, _pen = _icon_background(size, QColor(color))
+    s = size
+    p.drawRoundedRect(QRectF(s * 0.26, s * 0.46, s * 0.48, s * 0.34), 3, 3)
+    shackle = QPainterPath()
+    shackle.moveTo(s * 0.34, s * 0.46)
+    shackle.lineTo(s * 0.34, s * 0.36)
+    shackle.arcTo(QRectF(s * 0.34, s * 0.24, s * 0.32, s * 0.24), 180, -180)
+    shackle.lineTo(s * 0.66, s * 0.46)
+    p.drawPath(shackle)
+    p.setBrush(QColor(color))
+    p.drawEllipse(QPointF(s * 0.50, s * 0.63), s * 0.04, s * 0.04)
+    p.end()
+    return pm
+
+
 # ----------------------------------------------------------------- criptografía
 def derive_key(password: str, salt: bytes) -> bytes:
     kdf = Scrypt(salt=salt, length=32, n=2**15, r=8, p=1)
@@ -400,6 +463,7 @@ class Vault:
         for e in self.entries:  # compatibilidad con entradas antiguas
             e.setdefault("type", DEFAULT_TYPE)
             e.setdefault("fields", [])
+            e.setdefault("bg", "")
         self.salt, self.token, self.fernet = salt, data["token"], fernet
         return True
 
@@ -488,14 +552,26 @@ class EntryDialog(QDialog):
         super().__init__(parent)
         self.setObjectName("dialog")
         self.setWindowTitle("Entrada")
-        self.setMinimumWidth(500)
+        self.resize(540, 720)
+        self.setMinimumSize(340, 420)
         self.entry = entry or {}
         self.result_data: dict | None = None
         self.field_rows: list[dict] = []
+        self.bg_value = ""
 
-        root = QVBoxLayout(self)
-        root.setContentsMargins(26, 24, 26, 22)
+        # todo el formulario va en un área con desplazamiento: si la ventana se achica, nada se corta
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        content = QWidget()
+        root = QVBoxLayout(content)
+        root.setContentsMargins(26, 24, 26, 16)
         root.setSpacing(8)
+        scroll.setWidget(content)
+        outer.addWidget(scroll, 1)
 
         head = QLabel("Editar entrada" if entry else "Nueva entrada")
         head.setObjectName("h2")
@@ -514,6 +590,10 @@ class EntryDialog(QDialog):
 
         root.addWidget(self._caption("Contraseña"))
         row = QHBoxLayout()
+        row.setSpacing(8)
+        lock = QLabel()
+        lock.setPixmap(make_lock_icon(30))
+        lock.setFixedSize(30, 30)
         self.pw_in = QLineEdit(self.entry.get("password", ""))
         self.pw_in.setEchoMode(QLineEdit.EchoMode.Password)
         self.pw_in.textChanged.connect(lambda t: update_meter(self.meter, self.meter_label, t))
@@ -524,6 +604,7 @@ class EntryDialog(QDialog):
         gen_btn = QPushButton("Generar")
         gen_btn.setObjectName("ghost")
         gen_btn.clicked.connect(lambda: self.pw_in.setText(generate_password()))
+        row.addWidget(lock)
         row.addWidget(self.pw_in, 1)
         row.addWidget(self.reveal_btn)
         row.addWidget(gen_btn)
@@ -543,41 +624,60 @@ class EntryDialog(QDialog):
         add_field.clicked.connect(lambda: self._add_field_row())
         root.addWidget(add_field)
 
-        self.fields_scroll = QScrollArea()
-        self.fields_scroll.setWidgetResizable(True)
-        self.fields_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self.fields_scroll.setMaximumHeight(220)
-        host = QWidget()
-        self.fields_layout = QVBoxLayout(host)
+        self.fields_box = QWidget()
+        self.fields_layout = QVBoxLayout(self.fields_box)
         self.fields_layout.setContentsMargins(0, 0, 0, 0)
         self.fields_layout.setSpacing(8)
-        self.fields_layout.addStretch(1)
-        self.fields_scroll.setWidget(host)
-        self.fields_scroll.setVisible(False)
-        root.addWidget(self.fields_scroll)
+        self.fields_box.setVisible(False)
+        root.addWidget(self.fields_box)
 
         for f in self.entry.get("fields", []):
             self._add_field_row(f.get("kind"), f.get("label", ""), f.get("value", ""))
 
         self.url_in = self._line("URL", self.entry.get("url", ""), root)
 
+        # --- color de fondo de la información
+        root.addWidget(self._caption("Color de fondo de la información"))
+        bg_row = QHBoxLayout()
+        bg_row.setSpacing(8)
+        self.bg_in = QComboBox()
+        for name, value in BG_PRESETS:
+            self.bg_in.addItem(name, value)
+        self.bg_in.addItem("Personalizado", CUSTOM_BG)
+        self.bg_preview = QLabel()
+        self.bg_preview.setFixedSize(34, 30)
+        pick = QPushButton("Elegir color…")
+        pick.setObjectName("ghost")
+        pick.setCursor(Qt.CursorShape.PointingHandCursor)
+        pick.clicked.connect(self._choose_custom_bg)
+        bg_row.addWidget(self.bg_in, 1)
+        bg_row.addWidget(self.bg_preview)
+        bg_row.addWidget(pick)
+        root.addLayout(bg_row)
+        self._set_bg(self.entry.get("bg", ""))
+        self.bg_in.currentIndexChanged.connect(self._on_bg_combo)
+
         root.addWidget(self._caption("Notas"))
         self.notes_in = QTextEdit()
         self.notes_in.setPlainText(self.entry.get("notes", ""))
-        self.notes_in.setFixedHeight(90)
+        self.notes_in.setMinimumHeight(80)
+        self.notes_in.setMaximumHeight(160)
         root.addWidget(self.notes_in)
+        root.addStretch(1)
 
-        buttons = QHBoxLayout()
-        buttons.addStretch(1)
+        # botones fijos abajo, siempre visibles
+        footer = QHBoxLayout()
+        footer.setContentsMargins(26, 10, 26, 20)
+        footer.addStretch(1)
         cancel = QPushButton("Cancelar")
         cancel.setObjectName("ghost")
         cancel.clicked.connect(self.reject)
         save = QPushButton("Guardar")
         save.setObjectName("primary")
         save.clicked.connect(self._save)
-        buttons.addWidget(cancel)
-        buttons.addWidget(save)
-        root.addLayout(buttons)
+        footer.addWidget(cancel)
+        footer.addWidget(save)
+        outer.addLayout(footer)
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -593,6 +693,7 @@ class EntryDialog(QDialog):
     def _caption(self, text):
         lbl = QLabel(text.upper())
         lbl.setObjectName("caption")
+        lbl.setWordWrap(True)
         return lbl
 
     def _line(self, label, value, layout):
@@ -605,33 +706,75 @@ class EntryDialog(QDialog):
         self.pw_in.setEchoMode(QLineEdit.EchoMode.Normal if on else QLineEdit.EchoMode.Password)
         self.reveal_btn.setText("Ocultar" if on else "Ver")
 
+    # --- color de fondo
+    def _set_bg(self, value: str):
+        value = value or ""
+        self.bg_value = value
+        self.bg_in.blockSignals(True)
+        if value == "":
+            self.bg_in.setCurrentIndex(0)
+        elif self.bg_in.findData(value) >= 0:
+            self.bg_in.setCurrentIndex(self.bg_in.findData(value))
+        else:
+            self.bg_in.setCurrentIndex(self.bg_in.findData(CUSTOM_BG))
+        self.bg_in.blockSignals(False)
+        self._update_preview()
+
+    def _update_preview(self):
+        color = self.bg_value or "transparent"
+        border = "rgba(0,200,255,0.35)"
+        self.bg_preview.setStyleSheet(
+            f"background: {color}; border: 1px solid {border}; border-radius: 8px;")
+
+    def _on_bg_combo(self, index: int):
+        data = self.bg_in.itemData(index)
+        if data == CUSTOM_BG:
+            self._choose_custom_bg()
+        else:
+            self.bg_value = data or ""
+            self._update_preview()
+
+    def _choose_custom_bg(self):
+        start = QColor(self.bg_value) if self.bg_value else QColor("#1e3a6e")
+        color = QColorDialog.getColor(start, self, "Color de fondo")
+        if color.isValid():
+            self._set_bg(color.name())
+        else:
+            self._set_bg(self.bg_value)  # cancelado: se mantiene el color anterior
+
     # --- campos adicionales
     def _add_field_row(self, kind: str | None = None, label: str = "", value: str = ""):
         kind = kind if kind in FIELD_KINDS else "correo"
         frame = QFrame()
         frame.setObjectName("field")
-        h = QHBoxLayout(frame)
-        h.setContentsMargins(10, 8, 10, 8)
-        h.setSpacing(8)
+        v = QVBoxLayout(frame)
+        v.setContentsMargins(12, 10, 12, 10)
+        v.setSpacing(8)
 
+        top = QHBoxLayout()
+        top.setSpacing(8)
         kind_in = QComboBox()
+        kind_in.setMinimumWidth(170)
         for key, (name, _color) in FIELD_KINDS.items():
             kind_in.addItem(QIcon(make_field_icon(key, 20)), name, key)
         kind_in.setCurrentIndex(max(kind_in.findData(kind), 0))
 
         label_in = QLineEdit(label)
+        label_in.setMinimumWidth(120)
         label_in.setPlaceholderText("Nombre del campo")
-        value_in = QLineEdit(value)
-        value_in.setPlaceholderText("Valor")
         remove = QPushButton("✕")
         remove.setObjectName("danger")
         remove.setCursor(Qt.CursorShape.PointingHandCursor)
         remove.setFixedWidth(40)
+        top.addWidget(kind_in)
+        top.addWidget(label_in, 1)
+        top.addWidget(remove)
 
-        h.addWidget(kind_in)
-        h.addWidget(label_in, 1)
-        h.addWidget(value_in, 2)
-        h.addWidget(remove)
+        value_in = QLineEdit(value)
+        value_in.setPlaceholderText("Valor (correo, número, usuario…)")
+
+        v.addLayout(top)
+        v.addWidget(value_in)
 
         row = {"frame": frame, "kind": kind_in, "label": label_in,
                "value": value_in, "default": ""}
@@ -642,9 +785,9 @@ class EntryDialog(QDialog):
         kind_in.currentIndexChanged.connect(lambda _i, r=row: self._on_kind_changed(r))
         remove.clicked.connect(lambda _=False, r=row: self._remove_field_row(r))
 
-        self.fields_layout.insertWidget(self.fields_layout.count() - 1, frame)
+        self.fields_layout.addWidget(frame)
         self.field_rows.append(row)
-        self.fields_scroll.setVisible(True)
+        self.fields_box.setVisible(True)
         value_in.setFocus()
 
     def _on_kind_changed(self, row: dict):
@@ -660,7 +803,7 @@ class EntryDialog(QDialog):
         row["frame"].deleteLater()
         if row in self.field_rows:
             self.field_rows.remove(row)
-        self.fields_scroll.setVisible(bool(self.field_rows))
+        self.fields_box.setVisible(bool(self.field_rows))
 
     def _collect_fields(self) -> list[dict]:
         out = []
@@ -685,6 +828,7 @@ class EntryDialog(QDialog):
             "username": self.user_in.text().strip(),
             "password": self.pw_in.text(),
             "fields": self._collect_fields(),
+            "bg": self.bg_value,
             "url": self.url_in.text().strip(),
             "notes": self.notes_in.toPlainText().strip(),
         }
@@ -697,7 +841,7 @@ class DeleteProfileDialog(QDialog):
         super().__init__(parent)
         self.setObjectName("dialog")
         self.setWindowTitle("Borrar perfil")
-        self.setMinimumWidth(440)
+        self.setMinimumWidth(320)
         self.vault_path = VAULT_DIR / f"{profile_name}.shadow"
         self.profile_name = profile_name
 
@@ -716,6 +860,7 @@ class DeleteProfileDialog(QDialog):
 
         cap = QLabel("CONTRASEÑA MAESTRA DEL PERFIL")
         cap.setObjectName("caption")
+        cap.setWordWrap(True)
         root.addWidget(cap)
         self.pw = QLineEdit()
         self.pw.setEchoMode(QLineEdit.EchoMode.Password)
@@ -769,7 +914,8 @@ class AuthPage(QWidget):
 
         card = QFrame()
         card.setObjectName("card")
-        card.setFixedWidth(440)
+        card.setMinimumWidth(300)
+        card.setMaximumWidth(440)
         glow = QGraphicsDropShadowEffect(card)
         glow.setBlurRadius(70)
         glow.setOffset(0, 10)
@@ -790,6 +936,7 @@ class AuthPage(QWidget):
         sub = QLabel("Tus datos, cifrados y solo tuyos")
         sub.setObjectName("subtitle")
         sub.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        sub.setWordWrap(True)
         lay.addWidget(logo)
         lay.addWidget(title)
         lay.addWidget(sub)
@@ -838,6 +985,7 @@ class AuthPage(QWidget):
             hint = QLabel("Aún no hay perfiles. Crea uno primero.")
             hint.setObjectName("subtitle")
             hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            hint.setWordWrap(True)
             self.form.addWidget(hint)
             return
         self.profile = QComboBox()
@@ -934,9 +1082,7 @@ class AuthPage(QWidget):
 
 # ----------------------------------------------------------------- panel de detalle
 class EntryDetail(QWidget):
-    """Panel de detalle. Se crea de nuevo cada vez que cambia la selección.
-    Todos sus widgets y layouts tienen un padre explícito, así que no quedan
-    piezas huérfanas ni se borran por accidente."""
+    """Panel de detalle. Se crea de nuevo cada vez que cambia la selección."""
 
     def __init__(self, page: "VaultPage", entry: dict | None):
         super().__init__(page)
@@ -958,40 +1104,46 @@ class EntryDetail(QWidget):
         lbl = QLabel("Selecciona una entrada o crea una nueva")
         lbl.setObjectName("subtitle")
         lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        lbl.setWordWrap(True)
         root.addWidget(lbl)
         root.addStretch(1)
 
     def _build_entry(self, root: QVBoxLayout, entry: dict):
         t = entry.get("type", DEFAULT_TYPE)
+        bg = entry.get("bg", "")
 
         head = QHBoxLayout()
         head.setSpacing(12)
         icon = QLabel()
         icon.setPixmap(make_type_icon(t, 44))
-        head.addWidget(icon)
+        icon.setFixedSize(44, 44)
+        head.addWidget(icon, 0, Qt.AlignmentFlag.AlignTop)
         titles = QVBoxLayout()
         titles.setSpacing(0)
-        title = QLabel(entry["title"])
+        title = QLabel(wrap_text(entry["title"]))
         title.setObjectName("h1")
+        title.setWordWrap(True)
         kind = QLabel(ENTRY_TYPES.get(t, ENTRY_TYPES[DEFAULT_TYPE])[0].upper())
         kind.setObjectName("caption")
+        kind.setWordWrap(True)
         titles.addWidget(title)
         titles.addWidget(kind)
         head.addLayout(titles, 1)
         root.addLayout(head)
         root.addSpacing(8)
 
-        self._field(root, "Usuario", entry.get("username", ""), "Usuario copiado", icon_kind="usuario")
-        self._password_field(root, entry.get("password", ""))
+        self._field(root, "Usuario", entry.get("username", ""), "Usuario copiado",
+                    icon_kind="usuario", bg=bg)
+        self._password_field(root, entry.get("password", ""), bg=bg)
         for f in entry.get("fields", []):
             self._field(root, f.get("label", ""), f.get("value", ""),
-                        f"{f.get('label', 'Campo')} copiado", icon_kind=f.get("kind"))
-        self._field(root, "Sitio web", entry.get("url", ""), "URL copiada")
+                        f"{f.get('label', 'Campo')} copiado", icon_kind=f.get("kind"), bg=bg)
+        self._field(root, "Sitio web", entry.get("url", ""), "URL copiada", bg=bg)
 
         cap = QLabel("NOTAS")
         cap.setObjectName("caption")
         root.addWidget(cap)
-        notes = QLabel(entry.get("notes") or "—")
+        notes = QLabel(wrap_text(entry.get("notes") or "—"))
         notes.setObjectName("notes")
         notes.setWordWrap(True)
         notes.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -999,6 +1151,7 @@ class EntryDetail(QWidget):
         root.addStretch(1)
 
         bar = QHBoxLayout()
+        bar.setSpacing(8)
         edit = QPushButton("Editar")
         edit.setObjectName("ghost")
         edit.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -1013,9 +1166,11 @@ class EntryDetail(QWidget):
         root.addLayout(bar)
 
     def _field(self, root: QVBoxLayout, label: str, value: str, copy_msg: str | None,
-               icon_kind: str | None = None):
+               icon_kind: str | None = None, bg: str = ""):
         box = QFrame(self)
         box.setObjectName("field")
+        if bg:
+            box.setStyleSheet(box_style(bg))
         h = QHBoxLayout(box)
         h.setContentsMargins(16, 10, 12, 10)
         h.setSpacing(12)
@@ -1025,7 +1180,7 @@ class EntryDetail(QWidget):
         ic.setFixedSize(28, 28)
         if icon_kind:
             ic.setPixmap(make_field_icon(icon_kind, 28))
-        h.addWidget(ic)
+        h.addWidget(ic, 0, Qt.AlignmentFlag.AlignTop)
 
         text = QWidget(box)
         col = QVBoxLayout(text)
@@ -1033,8 +1188,10 @@ class EntryDetail(QWidget):
         col.setSpacing(2)
         cap = QLabel(label.upper(), text)
         cap.setObjectName("caption")
-        val = QLabel(value or "—", text)
+        cap.setWordWrap(True)
+        val = QLabel(wrap_text(value) if value else "—", text)
         val.setObjectName("value")
+        val.setWordWrap(True)
         val.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         col.addWidget(cap)
         col.addWidget(val)
@@ -1044,19 +1201,22 @@ class EntryDetail(QWidget):
             btn.setObjectName("ghost")
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.clicked.connect(lambda _=False, v=value: self.page.win.copy_text(v, copy_msg))
-            h.addWidget(btn)
+            h.addWidget(btn, 0, Qt.AlignmentFlag.AlignTop)
         root.addWidget(box)
 
-    def _password_field(self, root: QVBoxLayout, pw: str):
+    def _password_field(self, root: QVBoxLayout, pw: str, bg: str = ""):
         box = QFrame(self)
         box.setObjectName("field")
+        if bg:
+            box.setStyleSheet(box_style(bg))
         h = QHBoxLayout(box)
         h.setContentsMargins(16, 10, 12, 10)
         h.setSpacing(12)
 
         ic = QLabel(box)
         ic.setFixedSize(28, 28)
-        h.addWidget(ic)
+        ic.setPixmap(make_lock_icon(28))
+        h.addWidget(ic, 0, Qt.AlignmentFlag.AlignTop)
 
         text = QWidget(box)
         col = QVBoxLayout(text)
@@ -1066,6 +1226,7 @@ class EntryDetail(QWidget):
         cap.setObjectName("caption")
         val = QLabel(DOT if pw else "—", text)
         val.setObjectName("value")
+        val.setWordWrap(True)
         col.addWidget(cap)
         col.addWidget(val)
         h.addWidget(text, 1)
@@ -1077,17 +1238,17 @@ class EntryDetail(QWidget):
 
         def toggle(on: bool):
             if pw:
-                val.setText(pw if on else DOT)
+                val.setText(wrap_text(pw) if on else DOT)
             reveal.setText("Ocultar" if on else "Ver")
 
         reveal.toggled.connect(toggle)
-        h.addWidget(reveal)
+        h.addWidget(reveal, 0, Qt.AlignmentFlag.AlignTop)
         if pw:
             copy = QPushButton("Copiar", box)
             copy.setObjectName("ghost")
             copy.setCursor(Qt.CursorShape.PointingHandCursor)
             copy.clicked.connect(lambda _=False, v=pw: self.page.win.copy_text(v, "Contraseña copiada"))
-            h.addWidget(copy)
+            h.addWidget(copy, 0, Qt.AlignmentFlag.AlignTop)
         root.addWidget(box)
 
 
@@ -1112,7 +1273,9 @@ class VaultPage(QWidget):
         mark.setPixmap(make_logo(38))
         brand = QLabel(vault.name)
         brand.setObjectName("brand")
+        brand.setWordWrap(True)
         self.search = QLineEdit()
+        self.search.setMinimumWidth(160)
         self.search.setPlaceholderText("Buscar por título, usuario, URL, tipo o campos…")
         self.search.textChanged.connect(self.refresh)
         add = QPushButton("+  Nueva")
@@ -1136,11 +1299,13 @@ class VaultPage(QWidget):
 
         left = QFrame()
         left.setObjectName("card")
-        left.setFixedWidth(340)
+        left.setMinimumWidth(230)
+        left.setMaximumWidth(380)
         ll = QVBoxLayout(left)
         ll.setContentsMargins(12, 12, 12, 12)
         self.list = QListWidget()
         self.list.setIconSize(QSize(28, 28))
+        self.list.setWordWrap(True)
         self.list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.list.customContextMenuRequested.connect(self._list_menu)
         self.list.itemClicked.connect(self._on_item_clicked)
@@ -1149,11 +1314,16 @@ class VaultPage(QWidget):
 
         right = QFrame()
         right.setObjectName("card")
-        self.right_layout = QVBoxLayout(right)
-        self.right_layout.setContentsMargins(0, 0, 0, 0)
+        rl = QVBoxLayout(right)
+        rl.setContentsMargins(0, 0, 0, 0)
+        # el detalle va dentro de un área con desplazamiento: si la ventana se achica, todo sigue legible
+        self.detail_scroll = QScrollArea()
+        self.detail_scroll.setWidgetResizable(True)
+        self.detail_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        rl.addWidget(self.detail_scroll)
         self.detail: EntryDetail | None = None
 
-        body.addWidget(left)
+        body.addWidget(left, 0)
         body.addWidget(right, 1)
         root.addLayout(body, 1)
 
@@ -1186,7 +1356,6 @@ class VaultPage(QWidget):
             it = QListWidgetItem(QIcon(make_type_icon(t, 28)),
                                  f"{e['title']}\n{e.get('username', '') or '—'}")
             it.setData(Qt.ItemDataRole.UserRole, e["id"])
-            it.setSizeHint(QSize(0, 62))
             self.list.addItem(it)
             if e["id"] == self.selected:
                 self.list.setCurrentItem(it)
@@ -1233,15 +1402,14 @@ class VaultPage(QWidget):
 
     # --- detalle
     def _set_detail(self, entry: dict | None):
-        """Reemplaza el panel de detalle por uno nuevo."""
+        """Reemplaza el panel de detalle por uno nuevo. El anterior se borra
+        después, para no destruir un widget que todavía está ejecutando un clic."""
         new = EntryDetail(self, entry)
-        if self.detail is not None:
-            old = self.detail
-            self.right_layout.replaceWidget(old, new)
+        old = self.detail_scroll.takeWidget()
+        self.detail_scroll.setWidget(new)
+        if old is not None:
             old.hide()
             old.deleteLater()
-        else:
-            self.right_layout.addWidget(new)
         self.detail = new
 
     def show_empty(self):
@@ -1311,13 +1479,14 @@ class ShadowWindow(QMainWindow):
         self.setWindowTitle(APP_NAME)
         self.setWindowIcon(QIcon(make_logo(64)))
         self.resize(1120, 720)
-        self.setMinimumSize(900, 600)
+        self.setMinimumSize(560, 460)
 
         self.stack = QStackedWidget()
         self.setCentralWidget(self.stack)
 
         self.toast_label = QLabel(self)
         self.toast_label.setObjectName("toast")
+        self.toast_label.setWordWrap(True)
         self.toast_label.hide()
         self.toast_effect = QGraphicsOpacityEffect(self.toast_label)
         self.toast_label.setGraphicsEffect(self.toast_effect)
@@ -1355,8 +1524,9 @@ class ShadowWindow(QMainWindow):
     def toast(self, text: str):
         self._stop_toast_anims()
         self.toast_label.setText(text)
+        self.toast_label.setMaximumWidth(max(240, self.width() - 60))
         self.toast_label.adjustSize()
-        x = (self.width() - self.toast_label.width()) // 2
+        x = max(10, (self.width() - self.toast_label.width()) // 2)
         y = self.height() - self.toast_label.height() - 28
         self.toast_label.move(x, y + 16)
         self.toast_label.raise_()

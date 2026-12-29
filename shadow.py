@@ -52,7 +52,7 @@ SHORTCUTS_TEXT = (
     "Ctrl+Mayús+D    Eliminar la carpeta seleccionada\n"
     "Ctrl+F          Buscar\n"
     "Ctrl+E          Editar la entrada seleccionada\n"
-    "Ctrl+L          Bloquear el perfil\n"
+    "Ctrl+L          Cerrar sesión\n"
     "Ctrl+S          Guardar (dentro del formulario)\n"
     "F1              Mostrar esta lista"
 )
@@ -110,8 +110,8 @@ QLabel#title { font-size: 36px; font-weight: 800; color: #e6fbff; }
 QLabel#h1 { font-size: 26px; font-weight: 700; color: #ffffff; }
 QLabel#h2 { font-size: 19px; font-weight: 700; color: #ffffff; }
 QLabel#brand { font-size: 18px; font-weight: 700; color: #e6fbff; }
-QLabel#subtitle { font-size: 13px; color: #7fa4d6; }
-QLabel#caption { font-size: 11px; font-weight: 700; color: #6f96c8; }
+QLabel#subtitle { font-size: 14px; color: #a5c3ea; }
+QLabel#caption { font-size: 12px; font-weight: 700; color: #9fc3ea; }
 QLabel#value { font-size: 16px; font-weight: 500; color: #f0faff; }
 QLabel#notes { font-size: 15px; color: #cfe3ff; }
 QLabel#error { font-size: 13px; color: #ff6b8a; }
@@ -164,6 +164,10 @@ QListWidget::item {
 }
 QListWidget::item:hover { background: rgba(0, 200, 255, 0.10); }
 QListWidget::item:selected { background: rgba(0, 200, 255, 0.22); color: #ffffff; }
+QTreeWidget { background: transparent; border: none; outline: 0; show-decoration-selected: 1; }
+QTreeWidget::item { padding: 5px; color: #e3f2ff; }
+QTreeWidget::item:hover { background: rgba(0, 200, 255, 0.12); }
+QTreeWidget::item:selected { background: #14457f; color: #ffffff; }
 QProgressBar { background: rgba(0, 200, 255, 0.10); border: none; border-radius: 3px; }
 QProgressBar::chunk { background: #00c8ff; border-radius: 3px; }
 QScrollBar:vertical { background: transparent; width: 8px; margin: 4px; }
@@ -417,6 +421,13 @@ def make_lock_icon(size: int = 28, color: str = "#00f5d4") -> QPixmap:
     return pm
 
 
+def item_icon(pm: QPixmap) -> QIcon:
+    """Icono que conserva sus colores cuando la fila está seleccionada."""
+    icon = QIcon(pm)
+    icon.addPixmap(pm, QIcon.Mode.Selected)
+    return icon
+
+
 def make_folder_icon(size: int = 28) -> QPixmap:
     """Icono de carpeta para el árbol de entradas."""
     pm, p, _pen = _icon_background(size, QColor("#fbbf24"))
@@ -600,7 +611,7 @@ class EntryDialog(QDialog):
         self.setObjectName("dialog")
         self.setWindowTitle("Entrada")
         self.resize(540, 720)
-        self.setMinimumSize(340, 420)
+        self.setMinimumSize(400, 420)
         self.entry = entry or {}
         self.result_data: dict | None = None
         self.field_rows: list[dict] = []
@@ -802,13 +813,13 @@ class EntryDialog(QDialog):
         top = QHBoxLayout()
         top.setSpacing(8)
         kind_in = QComboBox()
-        kind_in.setMinimumWidth(170)
+        kind_in.setMinimumWidth(120)
         for key, (name, _color) in FIELD_KINDS.items():
             kind_in.addItem(QIcon(make_field_icon(key, 20)), name, key)
         kind_in.setCurrentIndex(max(kind_in.findData(kind), 0))
 
         label_in = QLineEdit(label)
-        label_in.setMinimumWidth(120)
+        label_in.setMinimumWidth(70)
         label_in.setPlaceholderText("Nombre del campo")
         remove = QPushButton("✕")
         remove.setObjectName("danger")
@@ -1203,8 +1214,6 @@ class EntryDetail(QWidget):
         root.addWidget(notes)
         root.addStretch(1)
 
-        bar = QHBoxLayout()
-        bar.setSpacing(8)
         edit = QPushButton("Editar")
         edit.setObjectName("ghost")
         edit.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -1213,10 +1222,7 @@ class EntryDetail(QWidget):
         delete.setObjectName("danger")
         delete.setCursor(Qt.CursorShape.PointingHandCursor)
         delete.clicked.connect(lambda: self.page.delete_entry(entry["id"]))
-        bar.addWidget(edit)
-        bar.addStretch(1)
-        bar.addWidget(delete)
-        root.addLayout(bar)
+        root.addWidget(ButtonBar(edit, delete))
 
     def _field(self, root: QVBoxLayout, label: str, value: str, copy_msg: str | None,
                icon_kind: str | None = None, bg: str = ""):
@@ -1403,8 +1409,6 @@ class FolderDetail(QWidget):
         root.addWidget(hint)
         root.addStretch(1)
 
-        bar = QHBoxLayout()
-        bar.setSpacing(8)
         new = QPushButton("+  Nueva entrada aquí")
         new.setObjectName("ghost")
         new.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -1413,10 +1417,34 @@ class FolderDetail(QWidget):
         delete.setObjectName("danger")
         delete.setCursor(Qt.CursorShape.PointingHandCursor)
         delete.clicked.connect(lambda: page.delete_folder(folder["id"]))
-        bar.addWidget(new)
-        bar.addStretch(1)
-        bar.addWidget(delete)
-        root.addLayout(bar)
+        root.addWidget(ButtonBar(new, delete))
+
+
+class ButtonBar(QWidget):
+    """Dos botones en los extremos; se apilan si no caben en una fila."""
+
+    def __init__(self, first: QPushButton, second: QPushButton):
+        super().__init__()
+        self.buttons = (first, second)
+        self.box = QBoxLayout(QBoxLayout.Direction.LeftToRight, self)
+        self.box.setContentsMargins(0, 0, 0, 0)
+        self.box.setSpacing(8)
+        self.box.addWidget(first)
+        self.box.addStretch(1)
+        self.box.addWidget(second)
+
+    def minimumSizeHint(self):
+        widest = max(b.sizeHint().width() for b in self.buttons)
+        return QSize(widest, super().minimumSizeHint().height())
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        needed = sum(b.sizeHint().width() for b in self.buttons) + 16
+        direction = (QBoxLayout.Direction.TopToBottom if self.width() < needed
+                     else QBoxLayout.Direction.LeftToRight)
+        if self.box.direction() != direction:
+            self.box.setDirection(direction)
+            self.updateGeometry()
 
 
 class VaultPage(QWidget):
@@ -1448,10 +1476,10 @@ class VaultPage(QWidget):
         add.setCursor(Qt.CursorShape.PointingHandCursor)
         add.setToolTip("Nueva entrada (Ctrl+N)")
         add.clicked.connect(self.new_entry)
-        lock = QPushButton("Bloquear")
+        lock = QPushButton("Cerrar sesión")
         lock.setObjectName("ghost")
         lock.setCursor(Qt.CursorShape.PointingHandCursor)
-        lock.setToolTip("Bloquear (Ctrl+L)")
+        lock.setToolTip("Cerrar sesión y volver al inicio (Ctrl+L)")
         lock.clicked.connect(self.win.lock)
         row.addWidget(mark)
         row.addWidget(brand, 1)
@@ -1515,6 +1543,7 @@ class VaultPage(QWidget):
         self.detail_scroll = QScrollArea()
         self.detail_scroll.setWidgetResizable(True)
         self.detail_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.detail_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         rl.addWidget(self.detail_scroll)
         self.detail: QWidget | None = None
 
@@ -1542,6 +1571,16 @@ class VaultPage(QWidget):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self._apply_layout(self.width() < 720)
+        compact = self.height() < 560
+        margin = 10 if compact else 20
+        self.layout().setContentsMargins(margin, margin, margin, margin)
+        self.layout().setSpacing(8 if compact else 16)
+        self.body.setSpacing(8 if compact else 16)
+        if self._narrow:  # la lista toma una parte proporcional del alto
+            self.left_card.setMaximumHeight(max(140, int(self.height() * 0.32)))
+        self.search.setPlaceholderText(
+            "Buscar…  (Ctrl+F)" if self._narrow
+            else "Buscar por título, usuario, URL, tipo, carpeta o campos…  (Ctrl+F)")
 
     def _apply_layout(self, narrow: bool):
         """Con ventana estrecha la lista pasa arriba y el detalle ocupa todo el ancho."""
@@ -1552,7 +1591,6 @@ class VaultPage(QWidget):
             self.body.setDirection(QBoxLayout.Direction.TopToBottom)
             self.left_card.setMinimumWidth(0)
             self.left_card.setMaximumWidth(16777215)
-            self.left_card.setMaximumHeight(150)
         else:
             self.body.setDirection(QBoxLayout.Direction.LeftToRight)
             self.left_card.setMinimumWidth(200)
@@ -1593,7 +1631,7 @@ class VaultPage(QWidget):
         t = e.get("type", DEFAULT_TYPE)
         item = QTreeWidgetItem(parent)
         item.setText(0, f"{e['title']}\n{e.get('username', '') or '—'}")
-        item.setIcon(0, QIcon(make_type_icon(t, 28)))
+        item.setIcon(0, item_icon(make_type_icon(t, 28)))
         item.setData(0, KEY_ROLE, f"e:{e['id']}")
         item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable
                       | Qt.ItemFlag.ItemIsDragEnabled)
@@ -1627,7 +1665,7 @@ class VaultPage(QWidget):
             item = QTreeWidgetItem(self.tree)
             count = len(visible) if q else len(members)
             item.setText(0, f"{f['name']}  ·  {count}")
-            item.setIcon(0, QIcon(make_folder_icon(28)))
+            item.setIcon(0, item_icon(make_folder_icon(28)))
             item.setData(0, KEY_ROLE, f"f:{f['id']}")
             item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable
                           | Qt.ItemFlag.ItemIsDropEnabled)
@@ -1897,6 +1935,23 @@ class ShadowWindow(QMainWindow):
         if old is not None:
             self.stack.removeWidget(old)
             old.deleteLater()
+            self._veil_out()
+
+    def _veil_out(self):
+        veil = QWidget(self)
+        veil.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        veil.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        veil.setStyleSheet("background: #061233;")
+        veil.setGeometry(self.rect())
+        effect = QGraphicsOpacityEffect(veil)
+        veil.setGraphicsEffect(effect)
+        veil.show()
+        anim = QPropertyAnimation(effect, b"opacity", veil)
+        anim.setDuration(160)
+        anim.setStartValue(1.0)
+        anim.setEndValue(0.0)
+        anim.finished.connect(veil.deleteLater)
+        anim.start()
 
     def show_auth(self):
         page = AuthPage()

@@ -17,10 +17,11 @@ from PySide6.QtGui import (QColor, QFont, QFontDatabase, QIcon, QKeySequence,
                            QLinearGradient, QPainter, QPainterPath, QPen, QPixmap,
                            QRadialGradient, QShortcut)
 from PySide6.QtWidgets import (
-    QApplication, QBoxLayout, QColorDialog, QComboBox, QDialog, QFrame, QGraphicsDropShadowEffect,
-    QGraphicsOpacityEffect, QHBoxLayout, QLabel, QLineEdit, QListWidget,
-    QListWidgetItem, QMainWindow, QMenu, QMessageBox, QProgressBar, QPushButton,
-    QScrollArea, QStackedWidget, QTextEdit, QVBoxLayout, QWidget,
+    QAbstractItemView, QApplication, QBoxLayout, QColorDialog, QComboBox, QDialog,
+    QFrame, QGraphicsDropShadowEffect, QGraphicsOpacityEffect, QHBoxLayout, QInputDialog,
+    QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox, QProgressBar, QPushButton,
+    QScrollArea, QStackedWidget, QTextEdit, QTreeWidget, QTreeWidgetItem, QVBoxLayout,
+    QWidget,
 )
 
 APP_NAME = "Shadow"
@@ -47,11 +48,10 @@ DEFAULT_TYPE = "otro"
 # texto que muestra la ayuda de atajos (F1)
 SHORTCUTS_TEXT = (
     "Ctrl+N          Nueva entrada\n"
+    "Ctrl+Mayús+N    Nueva carpeta\n"
+    "Ctrl+Mayús+D    Eliminar la carpeta seleccionada\n"
     "Ctrl+F          Buscar\n"
-    "Esc             Borrar la búsqueda (con el buscador activo)\n"
     "Ctrl+E          Editar la entrada seleccionada\n"
-    "Ctrl+Mayús+U    Copiar usuario de la entrada seleccionada\n"
-    "Ctrl+Mayús+C    Copiar contraseña de la entrada seleccionada\n"
     "Ctrl+L          Bloquear el perfil\n"
     "Ctrl+S          Guardar (dentro del formulario)\n"
     "F1              Mostrar esta lista"
@@ -151,6 +151,8 @@ QPushButton#ghost:hover { background: rgba(0, 200, 255, 0.18); }
 QPushButton#ghost:checked { background: rgba(0, 200, 255, 0.28); }
 QPushButton#danger { background: rgba(255, 77, 109, 0.12); color: #ff8fa3; border: 1px solid rgba(255, 77, 109, 0.35); }
 QPushButton#danger:hover { background: #ff4d6d; color: #ffffff; }
+QPushButton:disabled { color: rgba(127, 164, 214, 0.35); border-color: rgba(0, 200, 255, 0.08); background: rgba(8, 24, 62, 0.35); }
+QPushButton#danger:disabled { color: rgba(255, 143, 163, 0.30); border: 1px solid rgba(255, 77, 109, 0.12); background: rgba(255, 77, 109, 0.04); }
 QPushButton#tab { background: transparent; color: #7fa4d6; border: 1px solid transparent; }
 QPushButton#tab:hover { color: #ffffff; }
 QPushButton#tab:checked {
@@ -415,6 +417,23 @@ def make_lock_icon(size: int = 28, color: str = "#00f5d4") -> QPixmap:
     return pm
 
 
+def make_folder_icon(size: int = 28) -> QPixmap:
+    """Icono de carpeta para el árbol de entradas."""
+    pm, p, _pen = _icon_background(size, QColor("#fbbf24"))
+    s = size
+    tab = QPainterPath()
+    tab.moveTo(s * 0.20, s * 0.34)
+    tab.lineTo(s * 0.42, s * 0.34)
+    tab.lineTo(s * 0.48, s * 0.42)
+    tab.lineTo(s * 0.80, s * 0.42)
+    tab.lineTo(s * 0.80, s * 0.72)
+    tab.lineTo(s * 0.20, s * 0.72)
+    tab.closeSubpath()
+    p.drawPath(tab)
+    p.end()
+    return pm
+
+
 # ----------------------------------------------------------------- criptografía
 def derive_key(password: str, salt: bytes) -> bytes:
     kdf = Scrypt(salt=salt, length=32, n=2**15, r=8, p=1)
@@ -452,6 +471,7 @@ class Vault:
         self.path = path
         self.name = path.stem
         self.entries: list[dict] = []
+        self.folders: list[dict] = []
         self.salt: bytes | None = None
         self.token: str | None = None
         self.fernet: Fernet | None = None
@@ -467,6 +487,7 @@ class Vault:
         self.fernet = Fernet(derive_key(password, self.salt))
         self.token = self.fernet.encrypt(VERIFY_TEXT).decode()
         self.entries = []
+        self.folders = []
         self.save()
 
     def unlock(self, password: str) -> bool:
@@ -477,12 +498,16 @@ class Vault:
             if fernet.decrypt(data["token"].encode()) != VERIFY_TEXT:
                 return False
             self.entries = json.loads(fernet.decrypt(data["data"].encode()))
+            # las carpetas van en un campo aparte: las versiones anteriores lo ignoran
+            self.folders = (json.loads(fernet.decrypt(data["folders"].encode()))
+                            if "folders" in data else [])
         except InvalidToken:
             return False
         for e in self.entries:  # compatibilidad con entradas antiguas
             e.setdefault("type", DEFAULT_TYPE)
             e.setdefault("fields", [])
             e.setdefault("bg", "")
+            e.setdefault("folder", "")
         self.salt, self.token, self.fernet = salt, data["token"], fernet
         return True
 
@@ -495,20 +520,13 @@ class Vault:
             "data": self.fernet.encrypt(
                 json.dumps(self.entries, ensure_ascii=False).encode("utf-8")
             ).decode(),
+            "folders": self.fernet.encrypt(
+                json.dumps(self.folders, ensure_ascii=False).encode("utf-8")
+            ).decode(),
         }
         tmp = self.path.with_suffix(".tmp")
         tmp.write_text(json.dumps(payload), encoding="utf-8")
         os.replace(tmp, self.path)  # escritura atómica
-
-
-class SearchEdit(QLineEdit):
-    """Buscador: Esc borra el texto escrito."""
-
-    def keyPressEvent(self, event):
-        if event.key() == Qt.Key.Key_Escape and self.text():
-            self.clear()
-            return
-        super().keyPressEvent(event)
 
 
 # ----------------------------------------------------------------- utilidades UI
@@ -1153,7 +1171,11 @@ class EntryDetail(QWidget):
         title = QLabel(wrap_text(entry["title"]))
         title.setObjectName("h1")
         title.setWordWrap(True)
-        kind = QLabel(ENTRY_TYPES.get(t, ENTRY_TYPES[DEFAULT_TYPE])[0].upper())
+        kind_text = ENTRY_TYPES.get(t, ENTRY_TYPES[DEFAULT_TYPE])[0].upper()
+        folder_name = self.page._folder_name(entry.get("folder", ""))
+        if folder_name:
+            kind_text += f"  ·  CARPETA {folder_name.upper()}"
+        kind = QLabel(kind_text)
         kind.setObjectName("caption")
         kind.setWordWrap(True)
         titles.addWidget(title)
@@ -1284,12 +1306,126 @@ class EntryDetail(QWidget):
 
 
 # ----------------------------------------------------------------- pantalla principal
+KEY_ROLE = Qt.ItemDataRole.UserRole  # cada fila guarda "f:<id>" (carpeta) o "e:<id>" (entrada)
+
+
+def _key_of(item) -> str:
+    return (item.data(0, KEY_ROLE) or "") if item is not None else ""
+
+
+class EntryTree(QTreeWidget):
+    """Carpetas y entradas en un árbol. Arrastra una entrada sobre una carpeta para
+    moverla; si la sueltas fuera de las carpetas, queda sin carpeta."""
+
+    moved = Signal(str, str)  # id de la entrada, id de la carpeta ("" = sin carpeta)
+
+    def __init__(self):
+        super().__init__()
+        self.setHeaderHidden(True)
+        self.setColumnCount(1)
+        self.setIndentation(16)
+        self.setIconSize(QSize(28, 28))
+        self.setWordWrap(True)
+        self.setAnimated(True)
+        self.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.setDragEnabled(True)
+        self.setAcceptDrops(True)
+        self.setDropIndicatorShown(True)
+        self.setDragDropMode(QAbstractItemView.DragDropMode.DragDrop)
+
+    def _dragging_entry(self, event) -> bool:
+        return event.source() is self and _key_of(self.currentItem()).startswith("e:")
+
+    def startDrag(self, supported_actions):
+        if _key_of(self.currentItem()).startswith("e:"):  # las carpetas no se arrastran
+            super().startDrag(supported_actions)
+
+    def dragEnterEvent(self, event):
+        if self._dragging_entry(event):
+            event.setDropAction(Qt.DropAction.MoveAction)
+            event.accept()
+        else:
+            event.ignore()
+
+    def dragMoveEvent(self, event):
+        self.dragEnterEvent(event)
+
+    def dropEvent(self, event):
+        if not self._dragging_entry(event):
+            event.ignore()
+            return
+        entry_id = _key_of(self.currentItem())[2:]
+        target = self.itemAt(event.position().toPoint())
+        folder_id = ""
+        if target is not None:
+            folder_item = target if _key_of(target).startswith("f:") else target.parent()
+            if folder_item is not None and _key_of(folder_item).startswith("f:"):
+                folder_id = _key_of(folder_item)[2:]
+        event.setDropAction(Qt.DropAction.MoveAction)
+        event.accept()
+        # Qt todavía está cerrando el arrastre: el árbol se reconstruye después
+        QTimer.singleShot(0, lambda: self.moved.emit(entry_id, folder_id))
+
+
+class FolderDetail(QWidget):
+    """Panel de una carpeta: cuántas entradas tiene y acciones rápidas."""
+
+    def __init__(self, page: "VaultPage", folder: dict):
+        super().__init__(page)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(28, 24, 28, 24)
+        root.setSpacing(12)
+
+        head = QHBoxLayout()
+        head.setSpacing(12)
+        icon = QLabel()
+        icon.setPixmap(make_folder_icon(44))
+        icon.setFixedSize(44, 44)
+        head.addWidget(icon, 0, Qt.AlignmentFlag.AlignTop)
+        titles = QVBoxLayout()
+        titles.setSpacing(0)
+        title = QLabel(wrap_text(folder["name"]))
+        title.setObjectName("h1")
+        title.setWordWrap(True)
+        n = sum(1 for e in page.vault.entries if e.get("folder") == folder["id"])
+        kind = QLabel(f"CARPETA  ·  {n} {'entrada' if n == 1 else 'entradas'}")
+        kind.setObjectName("caption")
+        titles.addWidget(title)
+        titles.addWidget(kind)
+        head.addLayout(titles, 1)
+        root.addLayout(head)
+        root.addSpacing(8)
+
+        hint = QLabel("Arrastra aquí las entradas de la lista para moverlas a esta carpeta. "
+                      "También puedes usar clic derecho → Mover a.")
+        hint.setObjectName("notes")
+        hint.setWordWrap(True)
+        root.addWidget(hint)
+        root.addStretch(1)
+
+        bar = QHBoxLayout()
+        bar.setSpacing(8)
+        new = QPushButton("+  Nueva entrada aquí")
+        new.setObjectName("ghost")
+        new.setCursor(Qt.CursorShape.PointingHandCursor)
+        new.clicked.connect(page.new_entry)
+        delete = QPushButton("Eliminar carpeta")
+        delete.setObjectName("danger")
+        delete.setCursor(Qt.CursorShape.PointingHandCursor)
+        delete.clicked.connect(lambda: page.delete_folder(folder["id"]))
+        bar.addWidget(new)
+        bar.addStretch(1)
+        bar.addWidget(delete)
+        root.addLayout(bar)
+
+
 class VaultPage(QWidget):
     def __init__(self, vault: Vault, window: "ShadowWindow"):
         super().__init__()
         self.vault = vault
         self.win = window
-        self.selected: str | None = None
+        self.selected: str | None = None         # entrada seleccionada
+        self.selected_folder: str | None = None  # carpeta seleccionada
 
         root = QVBoxLayout(self)
         root.setContentsMargins(20, 20, 20, 20)
@@ -1307,21 +1443,23 @@ class VaultPage(QWidget):
         brand = QLabel(vault.name)
         brand.setObjectName("brand")
         brand.setWordWrap(True)
-        self.search = SearchEdit()
-        self.search.setPlaceholderText("Buscar por título, usuario, URL, tipo o campos…  (Ctrl+F)")
-        self.search.textChanged.connect(self.refresh)
         add = QPushButton("+  Nueva")
         add.setObjectName("primary")
         add.setCursor(Qt.CursorShape.PointingHandCursor)
+        add.setToolTip("Nueva entrada (Ctrl+N)")
         add.clicked.connect(self.new_entry)
         lock = QPushButton("Bloquear")
         lock.setObjectName("ghost")
         lock.setCursor(Qt.CursorShape.PointingHandCursor)
+        lock.setToolTip("Bloquear (Ctrl+L)")
         lock.clicked.connect(self.win.lock)
         row.addWidget(mark)
         row.addWidget(brand, 1)
         row.addWidget(add)
         row.addWidget(lock)
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("Buscar por título, usuario, URL, tipo, carpeta o campos…  (Ctrl+F)")
+        self.search.textChanged.connect(self.refresh)
         tl.addLayout(row)
         tl.addWidget(self.search)
         root.addWidget(top)
@@ -1332,19 +1470,36 @@ class VaultPage(QWidget):
 
         left = QFrame()
         left.setObjectName("card")
-        self.left_card = left
         left.setMinimumWidth(200)
         left.setMaximumWidth(380)
+        self.left_card = left
         ll = QVBoxLayout(left)
         ll.setContentsMargins(12, 12, 12, 12)
-        self.list = QListWidget()
-        self.list.setIconSize(QSize(28, 28))
-        self.list.setWordWrap(True)
-        self.list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-        self.list.customContextMenuRequested.connect(self._list_menu)
-        self.list.itemClicked.connect(self._on_item_clicked)
-        self.list.currentItemChanged.connect(self._on_current_changed)
-        ll.addWidget(self.list, 1)
+        ll.setSpacing(10)
+        tools = QHBoxLayout()
+        tools.setSpacing(8)
+        self.new_folder_btn = QPushButton("+  Carpeta")
+        self.new_folder_btn.setObjectName("ghost")
+        self.new_folder_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.new_folder_btn.setToolTip("Nueva carpeta (Ctrl+Mayús+N)")
+        self.new_folder_btn.clicked.connect(self.new_folder)
+        self.del_folder_btn = QPushButton("Eliminar")
+        self.del_folder_btn.setObjectName("danger")
+        self.del_folder_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.del_folder_btn.setToolTip("Eliminar la carpeta seleccionada (Ctrl+Mayús+D)")
+        self.del_folder_btn.setEnabled(False)
+        self.del_folder_btn.clicked.connect(lambda: self.delete_folder())
+        tools.addWidget(self.new_folder_btn)
+        tools.addWidget(self.del_folder_btn)
+        tools.addStretch(1)
+        ll.addLayout(tools)
+
+        self.tree = EntryTree()
+        self.tree.moved.connect(self._move_entry)
+        self.tree.currentItemChanged.connect(self._on_current_changed)
+        self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.tree.customContextMenuRequested.connect(self._tree_menu)
+        ll.addWidget(self.tree, 1)
         self.empty_hint = QLabel()
         self.empty_hint.setObjectName("subtitle")
         self.empty_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -1361,7 +1516,7 @@ class VaultPage(QWidget):
         self.detail_scroll.setWidgetResizable(True)
         self.detail_scroll.setFrameShape(QFrame.Shape.NoFrame)
         rl.addWidget(self.detail_scroll)
-        self.detail: EntryDetail | None = None
+        self.detail: QWidget | None = None
 
         body.addWidget(left, 0)
         body.addWidget(right, 1)
@@ -1372,11 +1527,11 @@ class VaultPage(QWidget):
 
         # atajos de teclado
         self._shortcut("Ctrl+N", self.new_entry)
+        self._shortcut("Ctrl+Shift+N", self.new_folder)
+        self._shortcut("Ctrl+Shift+D", self.delete_folder)
         self._shortcut("Ctrl+F", self._focus_search)
         self._shortcut("Ctrl+L", self.win.lock)
         self._shortcut("Ctrl+E", self._edit_selected)
-        self._shortcut("Ctrl+Shift+U", lambda: self._copy_selected("username"))
-        self._shortcut("Ctrl+Shift+C", lambda: self._copy_selected("password"))
         self._shortcut("F1", self._show_shortcuts)
 
     def _shortcut(self, keys: str, slot):
@@ -1404,67 +1559,135 @@ class VaultPage(QWidget):
             self.left_card.setMaximumWidth(380)
             self.left_card.setMaximumHeight(16777215)
 
-    # --- lista
+    # --- búsqueda y datos
     def _find(self, entry_id):
         return next((e for e in self.vault.entries if e["id"] == entry_id), None)
 
+    def _folder(self, folder_id):
+        return next((f for f in self.vault.folders if f["id"] == folder_id), None)
+
+    def _folder_name(self, folder_id: str) -> str:
+        f = self._folder(folder_id)
+        return f["name"] if f else ""
+
+    def _default_folder(self) -> str:
+        """Carpeta donde se crea una entrada nueva: la carpeta abierta o la de la entrada seleccionada."""
+        if self.selected_folder:
+            return self.selected_folder
+        if self.selected:
+            e = self._find(self.selected)
+            if e:
+                return e.get("folder", "")
+        return ""
+
+    def _find_item(self, key: str):
+        stack = [self.tree.topLevelItem(i) for i in range(self.tree.topLevelItemCount())]
+        while stack:
+            item = stack.pop()
+            if _key_of(item) == key:
+                return item
+            stack.extend(item.child(i) for i in range(item.childCount()))
+        return None
+
+    def _add_entry_item(self, parent, e: dict):
+        t = e.get("type", DEFAULT_TYPE)
+        item = QTreeWidgetItem(parent)
+        item.setText(0, f"{e['title']}\n{e.get('username', '') or '—'}")
+        item.setIcon(0, QIcon(make_type_icon(t, 28)))
+        item.setData(0, KEY_ROLE, f"e:{e['id']}")
+        item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable
+                      | Qt.ItemFlag.ItemIsDragEnabled)
+
+    # --- lista
     def refresh(self):
         q = self.search.text().strip().lower()
-        self.list.blockSignals(True)
-        self.list.clear()
-        items = []
-        for e in self.vault.entries:
+        valid = {f["id"] for f in self.vault.folders}
+
+        def matches(e: dict) -> bool:
+            if not q:
+                return True
             t = e.get("type", DEFAULT_TYPE)
-            parts = [
-                e.get("title", ""), e.get("username", ""), e.get("url", ""),
-                ENTRY_TYPES.get(t, ENTRY_TYPES[DEFAULT_TYPE])[0],
-            ]
+            parts = [e.get("title", ""), e.get("username", ""), e.get("url", ""),
+                     ENTRY_TYPES.get(t, ENTRY_TYPES[DEFAULT_TYPE])[0],
+                     self._folder_name(e.get("folder", ""))]
             for f in e.get("fields", []):
                 parts.append(f.get("label", ""))
                 parts.append(f.get("value", ""))
-            if q in " ".join(parts).lower():
-                items.append(e)
-        items.sort(key=lambda e: e["title"].lower())
-        for e in items:
-            t = e.get("type", DEFAULT_TYPE)
-            it = QListWidgetItem(QIcon(make_type_icon(t, 28)),
-                                 f"{e['title']}\n{e.get('username', '') or '—'}")
-            it.setData(Qt.ItemDataRole.UserRole, e["id"])
-            self.list.addItem(it)
-            if e["id"] == self.selected:
-                self.list.setCurrentItem(it)
-        self.list.blockSignals(False)
-        self.list.setVisible(bool(items))
-        self.empty_hint.setVisible(not items)
-        if not items:
+            return q in " ".join(parts).lower()
+
+        self.tree.blockSignals(True)
+        self.tree.clear()
+        for f in sorted(self.vault.folders, key=lambda f: f["name"].lower()):
+            members = [e for e in self.vault.entries if e.get("folder") == f["id"]]
+            # si el nombre de la carpeta coincide, se muestran todas sus entradas
+            folder_match = bool(q) and q in f["name"].lower()
+            visible = members if (not q or folder_match) else [e for e in members if matches(e)]
+            if q and not folder_match and not visible:
+                continue
+            item = QTreeWidgetItem(self.tree)
+            count = len(visible) if q else len(members)
+            item.setText(0, f"{f['name']}  ·  {count}")
+            item.setIcon(0, QIcon(make_folder_icon(28)))
+            item.setData(0, KEY_ROLE, f"f:{f['id']}")
+            item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable
+                          | Qt.ItemFlag.ItemIsDropEnabled)
+            item.setExpanded(True)
+            for e in sorted(visible, key=lambda e: e["title"].lower()):
+                self._add_entry_item(item, e)
+        unfiled = [e for e in self.vault.entries if e.get("folder", "") not in valid and matches(e)]
+        for e in sorted(unfiled, key=lambda e: e["title"].lower()):
+            self._add_entry_item(self.tree, e)
+        self.tree.blockSignals(False)
+
+        # restaurar la selección
+        if self.selected:
+            target = self._find_item(f"e:{self.selected}")
+        elif self.selected_folder:
+            target = self._find_item(f"f:{self.selected_folder}")
+        else:
+            target = None
+        if target is not None:
+            self.tree.setCurrentItem(target)
+
+        has = self.tree.topLevelItemCount() > 0
+        self.tree.setVisible(has)
+        self.empty_hint.setVisible(not has)
+        if not has:
             if q:
                 self.empty_hint.setText("Sin resultados para tu búsqueda.")
             else:
                 self.empty_hint.setText("Aún no hay entradas.\nPulsa Ctrl+N o «+ Nueva» para crear la primera.")
 
-    def _on_item_clicked(self, item):
-        self._open_item(item)
-
     def _on_current_changed(self, current, _previous):
-        self._open_item(current)
+        if current is None:
+            return
+        key = _key_of(current)
+        is_folder = key.startswith("f:")
+        self.del_folder_btn.setEnabled(is_folder)
+        if is_folder:
+            self.show_folder(key[2:])
+        elif key[2:] != self.selected:
+            self.show_entry(key[2:])
 
-    def _open_item(self, item):
+    def _tree_menu(self, pos):
+        item = self.tree.itemAt(pos)
         if item is None:
             return
-        entry_id = item.data(Qt.ItemDataRole.UserRole)
-        if entry_id != self.selected:
-            self.show_entry(entry_id)
-
-    def _list_menu(self, pos):
-        item = self.list.itemAt(pos)
-        if item is None:
+        self.tree.setCurrentItem(item)
+        key = _key_of(item)
+        menu = QMenu(self)
+        if key.startswith("f:"):
+            fid = key[2:]
+            menu.addAction("Nueva entrada aquí", self.new_entry)
+            menu.addSeparator()
+            menu.addAction("Eliminar carpeta", lambda: self.delete_folder(fid))
+            menu.exec(self.tree.viewport().mapToGlobal(pos))
             return
-        self.list.setCurrentItem(item)
-        entry_id = item.data(Qt.ItemDataRole.UserRole)
+
+        entry_id = key[2:]
         entry = self._find(entry_id)
         if entry is None:
             return
-        menu = QMenu(self)
         menu.addAction("Ver", lambda: self.show_entry(entry_id))
         menu.addAction("Editar", lambda: self.edit_entry(entry_id))
         menu.addSeparator()
@@ -1478,14 +1701,33 @@ class VaultPage(QWidget):
             menu.addAction("Copiar URL",
                            lambda: self.win.copy_text(entry["url"], "URL copiada"))
         menu.addSeparator()
+        move = menu.addMenu("Mover a")
+        move.addAction("Sin carpeta", lambda: self._move_entry(entry_id, ""))
+        if self.vault.folders:
+            move.addSeparator()
+        for f in sorted(self.vault.folders, key=lambda f: f["name"].lower()):
+            move.addAction(f["name"], lambda _=False, fid=f["id"]: self._move_entry(entry_id, fid))
+        menu.addSeparator()
         menu.addAction("Eliminar", lambda: self.delete_entry(entry_id))
-        menu.exec(self.list.viewport().mapToGlobal(pos))
+        menu.exec(self.tree.viewport().mapToGlobal(pos))
+
+    def _move_entry(self, entry_id: str, folder_id: str):
+        e = self._find(entry_id)
+        if e is None or e.get("folder", "") == folder_id:
+            self.refresh()  # también deshace el movimiento visual de un arrastre
+            return
+        e["folder"] = folder_id
+        self._persist()
+        if self.selected == entry_id:
+            self.show_entry(entry_id)  # el detalle muestra la carpeta nueva
+        self.refresh()
+        self.win.toast(f"Movida a «{self._folder_name(folder_id)}»" if folder_id
+                       else "Sacada de la carpeta")
 
     # --- detalle
-    def _set_detail(self, entry: dict | None):
+    def _swap_detail(self, new: QWidget):
         """Reemplaza el panel de detalle por uno nuevo. El anterior se borra
         después, para no destruir un widget que todavía está ejecutando un clic."""
-        new = EntryDetail(self, entry)
         old = self.detail_scroll.takeWidget()
         self.detail_scroll.setWidget(new)
         if old is not None:
@@ -1495,7 +1737,8 @@ class VaultPage(QWidget):
 
     def show_empty(self):
         self.selected = None
-        self._set_detail(None)
+        self.selected_folder = None
+        self._swap_detail(EntryDetail(self, None))
 
     def show_entry(self, entry_id):
         entry = self._find(entry_id)
@@ -1503,9 +1746,19 @@ class VaultPage(QWidget):
             self.show_empty()
             return
         self.selected = entry_id
-        self._set_detail(entry)
+        self.selected_folder = None
+        self._swap_detail(EntryDetail(self, entry))
 
-    # --- atajos
+    def show_folder(self, folder_id):
+        folder = self._folder(folder_id)
+        if folder is None:
+            self.show_empty()
+            return
+        self.selected = None
+        self.selected_folder = folder_id
+        self._swap_detail(FolderDetail(self, folder))
+
+    # --- atajos y ayuda
     def _focus_search(self):
         self.search.setFocus()
         self.search.selectAll()
@@ -1514,21 +1767,57 @@ class VaultPage(QWidget):
         if self.selected:
             self.edit_entry(self.selected)
 
-    def _copy_selected(self, field: str):
-        entry = self._find(self.selected) if self.selected else None
-        if entry is None:
-            self.win.toast("Selecciona una entrada primero")
-        elif field == "username" and entry.get("username"):
-            self.win.copy_text(entry["username"], "Usuario copiado")
-        elif field == "password" and entry.get("password"):
-            self.win.copy_text(entry["password"], "Contraseña copiada")
-        else:
-            self.win.toast("Esa entrada no tiene ese dato")
-
     def _show_shortcuts(self):
         QMessageBox.information(self, "Atajos de teclado", SHORTCUTS_TEXT)
 
-    # --- acciones
+    # --- carpetas
+    def new_folder(self):
+        dlg = QInputDialog(self)
+        dlg.setObjectName("dialog")
+        dlg.setWindowTitle("Nueva carpeta")
+        dlg.setLabelText("Nombre de la carpeta:")
+        dlg.setInputMode(QInputDialog.InputMode.TextInput)
+        dlg.setTextValue("")
+        if not dlg.exec():
+            return
+        name = " ".join(dlg.textValue().split())[:40]
+        if not name:
+            self.win.toast("El nombre no puede estar vacío")
+            return
+        if any(f["name"].lower() == name.lower() for f in self.vault.folders):
+            self.win.toast("Ya existe una carpeta con ese nombre")
+            return
+        fid = secrets.token_hex(8)
+        self.vault.folders.append({"id": fid, "name": name})
+        self._persist()
+        self.selected = None
+        self.selected_folder = fid
+        self.refresh()
+        self.show_folder(fid)
+        self.win.toast("Carpeta creada")
+
+    def delete_folder(self, folder_id: str | None = None):
+        folder_id = folder_id or self.selected_folder
+        folder = self._folder(folder_id) if folder_id else None
+        if folder is None:
+            self.win.toast("Selecciona una carpeta primero")
+            return
+        n = sum(1 for e in self.vault.entries if e.get("folder") == folder_id)
+        text = f"¿Eliminar la carpeta «{folder['name']}»?"
+        if n:
+            text += f"\n\nSus {n} entradas no se borran: quedarán sin carpeta."
+        if QMessageBox.question(self, "Eliminar carpeta", text) != QMessageBox.StandardButton.Yes:
+            return
+        self.vault.folders = [f for f in self.vault.folders if f["id"] != folder_id]
+        for e in self.vault.entries:
+            if e.get("folder") == folder_id:
+                e["folder"] = ""
+        self._persist()
+        self.show_empty()
+        self.refresh()
+        self.win.toast("Carpeta eliminada")
+
+    # --- acciones sobre entradas
     def _persist(self):
         try:
             self.vault.save()
@@ -1548,6 +1837,7 @@ class VaultPage(QWidget):
         if not dlg.exec():
             return
         data = dlg.result_data
+        data["folder"] = entry.get("folder", "") if entry else self._default_folder()
         for i, e in enumerate(self.vault.entries):
             if e["id"] == data["id"]:
                 self.vault.entries[i] = data
@@ -1556,6 +1846,7 @@ class VaultPage(QWidget):
             self.vault.entries.append(data)
         self._persist()
         self.selected = data["id"]
+        self.selected_folder = None
         self.refresh()
         self.show_entry(data["id"])
         self.win.toast("Entrada guardada")
@@ -1569,9 +1860,8 @@ class VaultPage(QWidget):
             return
         self.vault.entries = [e for e in self.vault.entries if e["id"] != entry_id]
         self._persist()
-        self.selected = None
-        self.refresh()
         self.show_empty()
+        self.refresh()
         self.win.toast("Entrada eliminada")
 
 

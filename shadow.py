@@ -13,10 +13,11 @@ from cryptography.fernet import Fernet, InvalidToken
 from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 from PySide6.QtCore import (QEasingCurve, QPoint, QPointF, QPropertyAnimation,
                             QRectF, QSize, Qt, QTimer, Signal)
-from PySide6.QtGui import (QColor, QFont, QFontDatabase, QIcon, QLinearGradient,
-                           QPainter, QPainterPath, QPen, QPixmap, QRadialGradient)
+from PySide6.QtGui import (QColor, QFont, QFontDatabase, QIcon, QKeySequence,
+                           QLinearGradient, QPainter, QPainterPath, QPen, QPixmap,
+                           QRadialGradient, QShortcut)
 from PySide6.QtWidgets import (
-    QApplication, QColorDialog, QComboBox, QDialog, QFrame, QGraphicsDropShadowEffect,
+    QApplication, QBoxLayout, QColorDialog, QComboBox, QDialog, QFrame, QGraphicsDropShadowEffect,
     QGraphicsOpacityEffect, QHBoxLayout, QLabel, QLineEdit, QListWidget,
     QListWidgetItem, QMainWindow, QMenu, QMessageBox, QProgressBar, QPushButton,
     QScrollArea, QStackedWidget, QTextEdit, QVBoxLayout, QWidget,
@@ -42,6 +43,19 @@ ENTRY_TYPES = {
     "otro": ("Otro", "#7fa4d6"),
 }
 DEFAULT_TYPE = "otro"
+
+# texto que muestra la ayuda de atajos (F1)
+SHORTCUTS_TEXT = (
+    "Ctrl+N          Nueva entrada\n"
+    "Ctrl+F          Buscar\n"
+    "Esc             Borrar la búsqueda (con el buscador activo)\n"
+    "Ctrl+E          Editar la entrada seleccionada\n"
+    "Ctrl+Mayús+U    Copiar usuario de la entrada seleccionada\n"
+    "Ctrl+Mayús+C    Copiar contraseña de la entrada seleccionada\n"
+    "Ctrl+L          Bloquear el perfil\n"
+    "Ctrl+S          Guardar (dentro del formulario)\n"
+    "F1              Mostrar esta lista"
+)
 
 # campo adicional -> (nombre sugerido, color del icono)
 FIELD_KINDS = {
@@ -340,13 +354,18 @@ def make_type_icon(kind: str, size: int = 32) -> QPixmap:
 # ----------------------------------------------------------------- iconos de campos adicionales
 def make_field_icon(kind: str, size: int = 28) -> QPixmap:
     """Icono para cada tipo de campo adicional: correo, teléfono, usuario u otro."""
-    if kind not in FIELD_KINDS:
+    if kind not in FIELD_KINDS and kind != "web":
         kind = "otro"
-    color = QColor(FIELD_KINDS[kind][1])
+    color = QColor("#c084fc") if kind == "web" else QColor(FIELD_KINDS[kind][1])
     pm, p, _pen = _icon_background(size, color)
     s = size
 
-    if kind == "correo":
+    if kind == "web":  # sitio web: globo terráqueo
+        p.drawEllipse(QRectF(s * 0.22, s * 0.22, s * 0.56, s * 0.56))
+        p.drawLine(QPointF(s * 0.22, s * 0.50), QPointF(s * 0.78, s * 0.50))
+        p.drawEllipse(QRectF(s * 0.38, s * 0.22, s * 0.24, s * 0.56))
+
+    elif kind == "correo":
         p.drawRoundedRect(QRectF(s * 0.22, s * 0.30, s * 0.56, s * 0.40), 3, 3)
         p.drawLine(QPointF(s * 0.24, s * 0.32), QPointF(s * 0.50, s * 0.52))
         p.drawLine(QPointF(s * 0.76, s * 0.32), QPointF(s * 0.50, s * 0.52))
@@ -480,6 +499,16 @@ class Vault:
         tmp = self.path.with_suffix(".tmp")
         tmp.write_text(json.dumps(payload), encoding="utf-8")
         os.replace(tmp, self.path)  # escritura atómica
+
+
+class SearchEdit(QLineEdit):
+    """Buscador: Esc borra el texto escrito."""
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_Escape and self.text():
+            self.clear()
+            return
+        super().keyPressEvent(event)
 
 
 # ----------------------------------------------------------------- utilidades UI
@@ -677,6 +706,7 @@ class EntryDialog(QDialog):
         save.clicked.connect(self._save)
         footer.addWidget(cancel)
         footer.addWidget(save)
+        QShortcut(QKeySequence("Ctrl+S"), self).activated.connect(self._save)
         outer.addLayout(footer)
 
     def showEvent(self, event):
@@ -1138,7 +1168,8 @@ class EntryDetail(QWidget):
         for f in entry.get("fields", []):
             self._field(root, f.get("label", ""), f.get("value", ""),
                         f"{f.get('label', 'Campo')} copiado", icon_kind=f.get("kind"), bg=bg)
-        self._field(root, "Sitio web", entry.get("url", ""), "URL copiada", bg=bg)
+        self._field(root, "Sitio web", entry.get("url", ""), "URL copiada",
+                    icon_kind="web", bg=bg)
 
         cap = QLabel("NOTAS")
         cap.setObjectName("caption")
@@ -1266,17 +1297,18 @@ class VaultPage(QWidget):
 
         top = QFrame()
         top.setObjectName("card")
-        tl = QHBoxLayout(top)
-        tl.setContentsMargins(18, 10, 18, 10)
-        tl.setSpacing(12)
+        tl = QVBoxLayout(top)
+        tl.setContentsMargins(18, 12, 18, 12)
+        tl.setSpacing(10)
+        row = QHBoxLayout()
+        row.setSpacing(12)
         mark = QLabel()
         mark.setPixmap(make_logo(38))
         brand = QLabel(vault.name)
         brand.setObjectName("brand")
         brand.setWordWrap(True)
-        self.search = QLineEdit()
-        self.search.setMinimumWidth(160)
-        self.search.setPlaceholderText("Buscar por título, usuario, URL, tipo o campos…")
+        self.search = SearchEdit()
+        self.search.setPlaceholderText("Buscar por título, usuario, URL, tipo o campos…  (Ctrl+F)")
         self.search.textChanged.connect(self.refresh)
         add = QPushButton("+  Nueva")
         add.setObjectName("primary")
@@ -1286,20 +1318,22 @@ class VaultPage(QWidget):
         lock.setObjectName("ghost")
         lock.setCursor(Qt.CursorShape.PointingHandCursor)
         lock.clicked.connect(self.win.lock)
-        tl.addWidget(mark)
-        tl.addWidget(brand)
-        tl.addStretch(1)
-        tl.addWidget(self.search, 2)
-        tl.addWidget(add)
-        tl.addWidget(lock)
+        row.addWidget(mark)
+        row.addWidget(brand, 1)
+        row.addWidget(add)
+        row.addWidget(lock)
+        tl.addLayout(row)
+        tl.addWidget(self.search)
         root.addWidget(top)
 
         body = QHBoxLayout()
         body.setSpacing(16)
+        self.body = body
 
         left = QFrame()
         left.setObjectName("card")
-        left.setMinimumWidth(230)
+        self.left_card = left
+        left.setMinimumWidth(200)
         left.setMaximumWidth(380)
         ll = QVBoxLayout(left)
         ll.setContentsMargins(12, 12, 12, 12)
@@ -1310,7 +1344,13 @@ class VaultPage(QWidget):
         self.list.customContextMenuRequested.connect(self._list_menu)
         self.list.itemClicked.connect(self._on_item_clicked)
         self.list.currentItemChanged.connect(self._on_current_changed)
-        ll.addWidget(self.list)
+        ll.addWidget(self.list, 1)
+        self.empty_hint = QLabel()
+        self.empty_hint.setObjectName("subtitle")
+        self.empty_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.empty_hint.setWordWrap(True)
+        self.empty_hint.hide()
+        ll.addWidget(self.empty_hint, 1)
 
         right = QFrame()
         right.setObjectName("card")
@@ -1329,6 +1369,40 @@ class VaultPage(QWidget):
 
         self.refresh()
         self.show_empty()
+
+        # atajos de teclado
+        self._shortcut("Ctrl+N", self.new_entry)
+        self._shortcut("Ctrl+F", self._focus_search)
+        self._shortcut("Ctrl+L", self.win.lock)
+        self._shortcut("Ctrl+E", self._edit_selected)
+        self._shortcut("Ctrl+Shift+U", lambda: self._copy_selected("username"))
+        self._shortcut("Ctrl+Shift+C", lambda: self._copy_selected("password"))
+        self._shortcut("F1", self._show_shortcuts)
+
+    def _shortcut(self, keys: str, slot):
+        sc = QShortcut(QKeySequence(keys), self)
+        sc.activated.connect(slot)
+        return sc
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._apply_layout(self.width() < 720)
+
+    def _apply_layout(self, narrow: bool):
+        """Con ventana estrecha la lista pasa arriba y el detalle ocupa todo el ancho."""
+        if getattr(self, "_narrow", None) == narrow:
+            return
+        self._narrow = narrow
+        if narrow:
+            self.body.setDirection(QBoxLayout.Direction.TopToBottom)
+            self.left_card.setMinimumWidth(0)
+            self.left_card.setMaximumWidth(16777215)
+            self.left_card.setMaximumHeight(150)
+        else:
+            self.body.setDirection(QBoxLayout.Direction.LeftToRight)
+            self.left_card.setMinimumWidth(200)
+            self.left_card.setMaximumWidth(380)
+            self.left_card.setMaximumHeight(16777215)
 
     # --- lista
     def _find(self, entry_id):
@@ -1360,6 +1434,13 @@ class VaultPage(QWidget):
             if e["id"] == self.selected:
                 self.list.setCurrentItem(it)
         self.list.blockSignals(False)
+        self.list.setVisible(bool(items))
+        self.empty_hint.setVisible(not items)
+        if not items:
+            if q:
+                self.empty_hint.setText("Sin resultados para tu búsqueda.")
+            else:
+                self.empty_hint.setText("Aún no hay entradas.\nPulsa Ctrl+N o «+ Nueva» para crear la primera.")
 
     def _on_item_clicked(self, item):
         self._open_item(item)
@@ -1423,6 +1504,29 @@ class VaultPage(QWidget):
             return
         self.selected = entry_id
         self._set_detail(entry)
+
+    # --- atajos
+    def _focus_search(self):
+        self.search.setFocus()
+        self.search.selectAll()
+
+    def _edit_selected(self):
+        if self.selected:
+            self.edit_entry(self.selected)
+
+    def _copy_selected(self, field: str):
+        entry = self._find(self.selected) if self.selected else None
+        if entry is None:
+            self.win.toast("Selecciona una entrada primero")
+        elif field == "username" and entry.get("username"):
+            self.win.copy_text(entry["username"], "Usuario copiado")
+        elif field == "password" and entry.get("password"):
+            self.win.copy_text(entry["password"], "Contraseña copiada")
+        else:
+            self.win.toast("Esa entrada no tiene ese dato")
+
+    def _show_shortcuts(self):
+        QMessageBox.information(self, "Atajos de teclado", SHORTCUTS_TEXT)
 
     # --- acciones
     def _persist(self):

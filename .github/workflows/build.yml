@@ -23,8 +23,16 @@ jobs:
       - name: Instalar dependencias
         run: pip install -r requirements.txt
 
+      - name: Crear credenciales de Google
+        shell: bash
+        env:
+          GOOGLE_CLIENT_JSON: ${{ secrets.GOOGLE_CLIENT_JSON }}
+        run: |
+          test -n "$GOOGLE_CLIENT_JSON" || { echo "Falta el secreto GOOGLE_CLIENT_JSON"; exit 1; }
+          printf '%s' "$GOOGLE_CLIENT_JSON" > google_client.json
+
       - name: Compilar ejecutable
-        run: pyinstaller --noconfirm --onedir --windowed --name shadow shadow.py
+        run: pyinstaller --noconfirm --onedir --windowed --name shadow --add-data "google_client.json:." shadow.py
 
       - uses: actions/upload-artifact@v4
         with:

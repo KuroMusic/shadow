@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Shadow - gestor de datos y contraseñas cifrados. Interfaz con PySide6 (Qt)."""
 # REGISTRO DE CAMBIOS
+# - «Crear copia de seguridad» (pantalla de inicio) sube todos los perfiles a
+#   Google Drive (ver cloud.py).
 # - El botón «Eliminar» de la lista borra la carpeta o la entrada seleccionada.
 # - Subcarpetas: cada carpeta puede tener "parent". Se crean desde el panel de la
 #   carpeta o con clic derecho. Al eliminar una, su contenido sube un nivel.
@@ -15,6 +17,7 @@ import re
 import secrets
 import string
 import sys
+import threading
 from pathlib import Path
 
 from cryptography.fernet import Fernet, InvalidToken
@@ -974,11 +977,21 @@ class DeleteProfileDialog(QDialog):
 # ----------------------------------------------------------------- pantalla de acceso
 class AuthPage(QWidget):
     unlocked = Signal(object)
+    backup_requested = Signal()
 
     def __init__(self):
         super().__init__()
-        outer = QVBoxLayout(self)
+        # con desplazamiento: en ventanas bajas el formulario no se aplasta
+        page_box = QVBoxLayout(self)
+        page_box.setContentsMargins(0, 0, 0, 0)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        host = QWidget()
+        outer = QVBoxLayout(host)
         outer.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        scroll.setWidget(host)
+        page_box.addWidget(scroll)
 
         card = QFrame()
         card.setObjectName("card")
@@ -1033,6 +1046,13 @@ class AuthPage(QWidget):
         self.error.setWordWrap(True)
         self.error.setAlignment(Qt.AlignmentFlag.AlignCenter)
         lay.addWidget(self.error)
+
+        backup = QPushButton("Crear copia de seguridad")
+        backup.setObjectName("ghost")
+        backup.setCursor(Qt.CursorShape.PointingHandCursor)
+        backup.setToolTip("Sube todos los perfiles, cifrados, a tu Google Drive")
+        backup.clicked.connect(lambda: self.backup_requested.emit())
+        lay.addWidget(backup)
 
         self.set_mode("login" if Vault.list_profiles() else "create")
 
@@ -1981,9 +2001,31 @@ class VaultPage(QWidget):
 
 
 # ----------------------------------------------------------------- ventana principal
+def backup_error_text(ex: Exception) -> str:
+    """Mensaje comprensible, sin volcar detalles que puedan incluir credenciales."""
+    name = type(ex).__name__
+    if name == "BackupError":
+        return str(ex)
+    if name == "AccessDeniedError":
+        return "Autorización cancelada o cuenta sin permiso. No se creó la copia."
+    if name in ("ConnectionError", "ConnectTimeout", "ReadTimeout", "Timeout",
+                "SSLError", "TransportError"):
+        return "No hay conexión con Google. Revisa tu internet e inténtalo de nuevo."
+    if name in ("WSGITimeoutError", "AttributeError"):
+        return "No se recibió la autorización a tiempo. Inténtalo de nuevo."
+    status = getattr(getattr(ex, "response", None), "status_code", None)
+    if status:
+        return f"Google Drive rechazó la copia (error {status})."
+    return f"No se pudo crear la copia ({name})."
+
+
 class ShadowWindow(QMainWindow):
+    backup_done = Signal(bool, str)  # (correcto, mensaje), emitida desde otro hilo
+
     def __init__(self):
         super().__init__()
+        self._backup_running = False
+        self.backup_done.connect(self._on_backup_done)
         self.setObjectName("main")
         self.setWindowTitle(APP_NAME)
         self.setWindowIcon(QIcon(make_logo(64)))
@@ -2033,6 +2075,7 @@ class ShadowWindow(QMainWindow):
     def show_auth(self):
         page = AuthPage()
         page.unlocked.connect(self.open_vault)
+        page.backup_requested.connect(self.start_backup)
         self._set_page(page)
 
     def open_vault(self, vault: Vault):
@@ -2040,6 +2083,28 @@ class ShadowWindow(QMainWindow):
 
     def lock(self):
         self.show_auth()
+
+    # --- copia de seguridad en Google Drive
+    def start_backup(self):
+        if self._backup_running:
+            self.toast("Ya hay una copia en curso")
+            return
+        self._backup_running = True
+        self.toast("Autoriza la copia en tu navegador…")
+        threading.Thread(target=self._run_backup, daemon=True).start()
+
+    def _run_backup(self):
+        """Corre fuera del hilo de la interfaz: solo se comunica mediante la señal."""
+        try:
+            import cloud  # carga diferida: no afecta al arranque
+            self.backup_done.emit(True, cloud.backup(VAULT_DIR))
+        except Exception as ex:  # cualquier fallo debe avisarse y liberar el botón
+            self.backup_done.emit(False, backup_error_text(ex))
+
+    def _on_backup_done(self, ok: bool, message: str):
+        self._backup_running = False
+        show = QMessageBox.information if ok else QMessageBox.warning
+        show(self, "Copia de seguridad", message)
 
     def _stop_toast_anims(self):
         for name in ("_move_anim", "_fade"):

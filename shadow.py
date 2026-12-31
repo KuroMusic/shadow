@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """Shadow - gestor de datos y contraseñas cifrados. Interfaz con PySide6 (Qt)."""
 # REGISTRO DE CAMBIOS
-# - «Copia de seguridad» está dentro del perfil (exige la contraseña maestra) y
-#   sube todos los perfiles, cifrados, a Google Drive (ver cloud.py).
+# - Seguridad: la copia en Drive sube solo el perfil abierto y pide la contraseña
+#   maestra. Guardado con .bak, permisos 600 y aviso real si falla. Portapapeles
+#   limpio al salir. Datos mostrados como texto plano. Cierre de sesión tras
+#   5 minutos sin actividad.
+# - «Copia de seguridad» a Google Drive dentro del perfil (ver cloud.py).
 # - El botón «Eliminar» de la lista borra la carpeta o la entrada seleccionada.
 # - Subcarpetas: cada carpeta puede tener "parent". Se crean desde el panel de la
 #   carpeta o con clic derecho. Al eliminar una, su contenido sube un nivel.
@@ -18,11 +21,12 @@ import secrets
 import string
 import sys
 import threading
+import time
 from pathlib import Path
 
 from cryptography.fernet import Fernet, InvalidToken
 from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
-from PySide6.QtCore import (QEasingCurve, QPoint, QPointF, QPropertyAnimation,
+from PySide6.QtCore import (QEasingCurve, QEvent, QMimeData, QPoint, QPointF, QPropertyAnimation,
                             QRectF, QSize, Qt, QTimer, Signal)
 from PySide6.QtGui import (QColor, QFont, QFontDatabase, QIcon, QKeySequence,
                            QLinearGradient, QPainter, QPainterPath, QPen, QPixmap,
@@ -43,6 +47,10 @@ VERIFY_TEXT = b"shadow-ok"
 SYMBOLS = "!@#$%^&*-_=+"
 DOT = "•" * 12
 CUSTOM_BG = "__custom__"
+IDLE_LIMIT = 5 * 60  # segundos sin actividad antes de cerrar la sesión
+# formato que Windows respeta para no guardar el dato en el historial (Win+V)
+WIN_NO_HISTORY = ('application/x-qt-windows-mime;'
+                  'value="ExcludeClipboardContentFromMonitorProcessing"')
 
 # tipo de dato de la entrada -> (nombre, color del icono)
 ENTRY_TYPES = {
@@ -487,6 +495,22 @@ def strength(pw: str) -> int:
     return score
 
 
+def write_private(path: Path, content: bytes) -> None:
+    """Escritura atómica, sincronizada a disco y solo legible por el usuario (600)."""
+    tmp = path.with_name(f"{path.name}.tmp")
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            if os.name == "posix":
+                os.fchmod(f.fileno(), 0o600)
+            f.write(content)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 class Vault:
     """Un perfil = un archivo .shadow cifrado con la contraseña maestra."""
 
@@ -498,6 +522,21 @@ class Vault:
         self.salt: bytes | None = None
         self.token: str | None = None
         self.fernet: Fernet | None = None
+        self._saved = ("[]", "[]")  # último estado que está en disco
+
+    def _remember(self) -> None:
+        self._saved = (json.dumps(self.entries), json.dumps(self.folders))
+
+    def restore(self) -> None:
+        """Descarta los cambios en memoria que no llegaron al disco."""
+        self.entries, self.folders = (json.loads(s) for s in self._saved)
+
+    @property
+    def sidecars(self) -> list[Path]:
+        """Archivos auxiliares del perfil (.tmp a secas era el de antes)."""
+        names = (f"{self.path.name}.bak", f"{self.path.name}.tmp",
+                 f"{self.path.name}.bak.tmp", f"{self.name}.tmp")
+        return [self.path.with_name(n) for n in names]
 
     @staticmethod
     def list_profiles() -> list[str]:
@@ -532,6 +571,7 @@ class Vault:
             e.setdefault("bg", "")
             e.setdefault("folder", "")
         self.salt, self.token, self.fernet = salt, data["token"], fernet
+        self._remember()
         return True
 
     def save(self) -> None:
@@ -547,9 +587,10 @@ class Vault:
                 json.dumps(self.folders, ensure_ascii=False).encode("utf-8")
             ).decode(),
         }
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(payload), encoding="utf-8")
-        os.replace(tmp, self.path)  # escritura atómica
+        if self.path.exists():  # respaldo de la versión anterior
+            write_private(self.path.with_name(f"{self.path.name}.bak"), self.path.read_bytes())
+        write_private(self.path, json.dumps(payload).encode("utf-8"))
+        self._remember()
 
 
 # ----------------------------------------------------------------- utilidades UI
@@ -577,6 +618,22 @@ def fade_in(widget: QWidget, duration: int = 260):
     widget._fade_anim = anim  # mantener referencia viva
     anim.start()
     return anim
+
+
+def message(parent, icon, title: str, text: str,
+            buttons=QMessageBox.StandardButton.Ok):
+    """Aviso en texto plano: los datos del usuario nunca se interpretan como HTML."""
+    box = QMessageBox(icon, title, "", buttons, parent)
+    box.setTextFormat(Qt.TextFormat.PlainText)
+    box.setText(text)
+    return QMessageBox.StandardButton(box.exec())
+
+
+def plain_label(text: str = "", parent=None) -> QLabel:
+    label = QLabel(parent)
+    label.setTextFormat(Qt.TextFormat.PlainText)
+    label.setText(text)
+    return label
 
 
 def clear_layout(layout):
@@ -807,7 +864,8 @@ class EntryDialog(QDialog):
 
     def _choose_custom_bg(self):
         start = QColor(self.bg_value) if self.bg_value else QColor("#1e3a6e")
-        color = QColorDialog.getColor(start, self, "Color de fondo")
+        color = QColorDialog.getColor(start, self, "Color de fondo",
+                                     QColorDialog.ColorDialogOption.DontUseNativeDialog)
         if color.isValid():
             self._set_bg(color.name())
         else:
@@ -922,8 +980,8 @@ class DeleteProfileDialog(QDialog):
 
         head = QLabel("Borrar perfil")
         head.setObjectName("h2")
-        warn = QLabel(f"Se eliminará «{profile_name}» con todas sus entradas. "
-                      "Esta acción no se puede deshacer.")
+        warn = plain_label(f"Se eliminará «{profile_name}» con todas sus entradas. "
+                           "Esta acción no se puede deshacer. Las copias en Drive no se borran.")
         warn.setObjectName("notes")
         warn.setWordWrap(True)
         root.addWidget(head)
@@ -967,9 +1025,11 @@ class DeleteProfileDialog(QDialog):
             self.error.setText("Contraseña incorrecta. No se borró nada.")
             return
         try:
+            for extra in vault.sidecars:
+                extra.unlink(missing_ok=True)
             self.vault_path.unlink()
         except OSError as ex:
-            QMessageBox.critical(self, "Error", f"No se pudo borrar:\n{ex}")
+            message(self, QMessageBox.Icon.Critical, "Error", f"No se pudo borrar:\n{ex}")
             return
         self.accept()
 
@@ -1040,7 +1100,7 @@ class AuthPage(QWidget):
         self.form.setSpacing(10)
         lay.addWidget(self.form_host)
 
-        self.error = QLabel("")
+        self.error = plain_label()
         self.error.setObjectName("error")
         self.error.setWordWrap(True)
         self.error.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -1153,9 +1213,13 @@ class AuthPage(QWidget):
             msg = "Ya existe un perfil con ese nombre."
         else:
             vault = Vault(VAULT_DIR / f"{name}.shadow")
-            vault.create(pw1)
-            self.unlocked.emit(vault)
-            return
+            try:
+                vault.create(pw1)
+            except OSError as ex:
+                msg = f"No se pudo crear el perfil: {ex.strerror or ex}"
+            else:
+                self.unlocked.emit(vault)
+                return
         self.error.setText(msg)
         fade_in(self.error, 200)
 
@@ -1219,14 +1283,14 @@ class EntryDetail(QWidget):
         head.addWidget(icon, 0, Qt.AlignmentFlag.AlignTop)
         titles = QVBoxLayout()
         titles.setSpacing(0)
-        title = QLabel(wrap_text(entry["title"]))
+        title = plain_label(wrap_text(entry["title"]))
         title.setObjectName("h1")
         title.setWordWrap(True)
         kind_text = ENTRY_TYPES.get(t, ENTRY_TYPES[DEFAULT_TYPE])[0].upper()
         folder_name = self.page._folder_name(entry.get("folder", ""))
         if folder_name:
             kind_text += f"  ·  CARPETA {folder_name.upper()}"
-        kind = QLabel(wrap_text(kind_text))
+        kind = plain_label(wrap_text(kind_text))
         kind.setObjectName("caption")
         kind.setWordWrap(True)
         titles.addWidget(title)
@@ -1247,7 +1311,7 @@ class EntryDetail(QWidget):
         cap = QLabel("NOTAS")
         cap.setObjectName("caption")
         root.addWidget(cap)
-        notes = QLabel(wrap_text(entry.get("notes") or "—"))
+        notes = plain_label(wrap_text(entry.get("notes") or "—"))
         notes.setObjectName("notes")
         notes.setWordWrap(True)
         root.addWidget(notes)
@@ -1291,10 +1355,10 @@ class EntryDetail(QWidget):
         col = QVBoxLayout(text)
         col.setContentsMargins(0, 0, 0, 0)
         col.setSpacing(2)
-        cap = QLabel(wrap_text(label.upper()), text)
+        cap = plain_label(wrap_text(label.upper()), text)
         cap.setObjectName("caption")
         cap.setWordWrap(True)
-        val = QLabel(wrap_text(value) if value else "—", text)
+        val = plain_label(wrap_text(value) if value else "—", text)
         val.setObjectName("value")
         val.setWordWrap(True)
         col.addWidget(cap)
@@ -1328,7 +1392,7 @@ class EntryDetail(QWidget):
         col.setSpacing(2)
         cap = QLabel("CONTRASEÑA", text)
         cap.setObjectName("caption")
-        val = QLabel(DOT if pw else "—", text)
+        val = plain_label(DOT if pw else "—", text)
         val.setObjectName("value")
         val.setWordWrap(True)
         col.addWidget(cap)
@@ -1435,7 +1499,7 @@ class FolderDetail(QWidget):
         head.addWidget(icon, 0, Qt.AlignmentFlag.AlignTop)
         titles = QVBoxLayout()
         titles.setSpacing(0)
-        title = QLabel(wrap_text(folder["name"]))
+        title = plain_label(wrap_text(folder["name"]))
         title.setObjectName("h1")
         title.setWordWrap(True)
         n = sum(1 for e in page.vault.entries if e.get("folder") == folder["id"])
@@ -1519,7 +1583,7 @@ class VaultPage(QWidget):
         row.setSpacing(12)
         mark = QLabel()
         mark.setPixmap(make_logo(38))
-        brand = QLabel(wrap_text(vault.name))
+        brand = plain_label(wrap_text(vault.name))
         brand.setObjectName("brand")
         brand.setWordWrap(True)
         add = QPushButton("+  Nueva")
@@ -1537,8 +1601,8 @@ class VaultPage(QWidget):
         backup = self.backup_btn = QPushButton("Copia en Drive")
         backup.setObjectName("ghost")
         backup.setCursor(Qt.CursorShape.PointingHandCursor)
-        backup.setToolTip("Sube todos los perfiles, cifrados, a tu Google Drive")
-        backup.clicked.connect(lambda: self.win.start_backup())
+        backup.setToolTip("Sube este perfil, cifrado, a tu Google Drive")
+        backup.clicked.connect(self._confirm_backup)
         row.addWidget(add)
         row.addWidget(backup)
         row.addWidget(lock)
@@ -1619,6 +1683,23 @@ class VaultPage(QWidget):
         self._shortcut("Ctrl+L", self.win.lock)
         self._shortcut("Ctrl+E", self._edit_selected)
         self._shortcut("F1", self._show_shortcuts)
+
+    def _confirm_backup(self):
+        dlg = QInputDialog(self)
+        dlg.setObjectName("dialog")
+        dlg.setWindowTitle("Copia de seguridad")
+        dlg.setLabelText("Contraseña maestra:")
+        dlg.setTextEchoMode(QLineEdit.EchoMode.Password)
+        if not dlg.exec():
+            return
+        try:
+            ok = Vault(self.vault.path).unlock(dlg.textValue())
+        except (OSError, ValueError, KeyError):
+            ok = False
+        if not ok:
+            self.win.toast("Contraseña incorrecta. No se hizo la copia.")
+            return
+        self.win.start_backup(self.vault.path)
 
     def _shortcut(self, keys: str, slot):
         sc = QShortcut(QKeySequence(keys), self)
@@ -1838,7 +1919,9 @@ class VaultPage(QWidget):
             self.refresh()  # también deshace el movimiento visual de un arrastre
             return
         e["folder"] = folder_id
-        self._persist()
+        if not self._persist():
+            self.refresh()
+            return
         if self.selected == entry_id:
             self.show_entry(entry_id)  # el detalle muestra la carpeta nueva
         self.refresh()
@@ -1917,7 +2000,8 @@ class VaultPage(QWidget):
             return
         fid = secrets.token_hex(8)
         self.vault.folders.append({"id": fid, "name": name, "parent": parent_id})
-        self._persist()
+        if not self._persist():
+            return
         self.selected = None
         self.selected_folder = fid
         self.refresh()
@@ -1932,7 +2016,8 @@ class VaultPage(QWidget):
             return
         text = (f"¿Eliminar la carpeta «{folder['name']}»?\n\n"
                 "Sus entradas y subcarpetas no se borran: suben un nivel.")
-        if QMessageBox.question(self, "Eliminar carpeta", text) != QMessageBox.StandardButton.Yes:
+        if message(self, QMessageBox.Icon.Question, "Eliminar carpeta", text,
+                   QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
             return
         parent = self._parent_of(folder)
         children = self._subfolders(folder_id)
@@ -1946,17 +2031,23 @@ class VaultPage(QWidget):
         for e in self.vault.entries:
             if e.get("folder") == folder_id:
                 e["folder"] = parent
-        self._persist()
+        if not self._persist():
+            self.refresh()
+            return
         self.show_empty()
         self.refresh()
         self.win.toast("Carpeta eliminada")
 
     # --- acciones sobre entradas
-    def _persist(self):
+    def _persist(self) -> bool:
         try:
             self.vault.save()
+            return True
         except OSError as ex:
-            QMessageBox.critical(self, "Error", f"No se pudo guardar:\n{ex}")
+            self.vault.restore()
+            message(self, QMessageBox.Icon.Critical, "Error",
+                    f"No se pudo guardar. El cambio se descartó.\n{ex}")
+            return False
 
     def new_entry(self):
         self._open_editor(None)
@@ -1978,7 +2069,9 @@ class VaultPage(QWidget):
                 break
         else:
             self.vault.entries.append(data)
-        self._persist()
+        if not self._persist():
+            self.refresh()
+            return
         self.selected = data["id"]
         self.selected_folder = None
         self.refresh()
@@ -1989,11 +2082,14 @@ class VaultPage(QWidget):
         entry = self._find(entry_id)
         if not entry:
             return
-        answer = QMessageBox.question(self, "Eliminar", f"¿Eliminar «{entry['title']}»?")
+        answer = message(self, QMessageBox.Icon.Question, "Eliminar", f"¿Eliminar «{entry['title']}»?",
+                         QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
         if answer != QMessageBox.StandardButton.Yes:
             return
         self.vault.entries = [e for e in self.vault.entries if e["id"] != entry_id]
-        self._persist()
+        if not self._persist():
+            self.refresh()
+            return
         self.show_empty()
         self.refresh()
         self.win.toast("Entrada eliminada")
@@ -2036,6 +2132,7 @@ class ShadowWindow(QMainWindow):
 
         self.toast_label = QLabel(self)
         self.toast_label.setObjectName("toast")
+        self.toast_label.setTextFormat(Qt.TextFormat.PlainText)
         self.toast_label.setWordWrap(True)
         self.toast_label.hide()
         self.toast_effect = QGraphicsOpacityEffect(self.toast_label)
@@ -2043,6 +2140,17 @@ class ShadowWindow(QMainWindow):
         self.toast_timer = QTimer(self)
         self.toast_timer.setSingleShot(True)
         self.toast_timer.timeout.connect(self._toast_out)
+
+        self._copied: str | None = None
+        self.clip_timer = QTimer(self)
+        self.clip_timer.setSingleShot(True)
+        self.clip_timer.timeout.connect(self._clear_clipboard)
+        QApplication.instance().aboutToQuit.connect(self._clear_clipboard)
+
+        self._last_activity = time.time()
+        self.idle_timer = QTimer(self)  # reloj real: también cuenta la suspensión
+        self.idle_timer.timeout.connect(self._check_idle)
+        QApplication.instance().installEventFilter(self)
 
         self.show_auth()
 
@@ -2071,6 +2179,27 @@ class ShadowWindow(QMainWindow):
         anim.finished.connect(veil.deleteLater)
         anim.start()
 
+    def eventFilter(self, obj, event):
+        if event.type() in (QEvent.Type.KeyPress, QEvent.Type.MouseButtonPress,
+                            QEvent.Type.MouseMove, QEvent.Type.Wheel):
+            self._check_idle()  # antes de reiniciar: el plazo pudo vencer en suspensión
+            self._last_activity = time.time()
+        return super().eventFilter(obj, event)
+
+    def _check_idle(self):
+        if self.idle_timer.isActive() and time.time() - self._last_activity >= IDLE_LIMIT:
+            self.idle_timer.stop()
+            for w in QApplication.topLevelWidgets():  # diálogos y menús abiertos
+                if w.isVisible() and isinstance(w, QDialog):
+                    w.done(0)
+                elif w.isVisible() and isinstance(w, QMenu):
+                    w.close()
+            QTimer.singleShot(0, self.lock)
+
+    def closeEvent(self, event):
+        self._clear_clipboard()
+        super().closeEvent(event)
+
     def show_auth(self):
         page = AuthPage()
         page.unlocked.connect(self.open_vault)
@@ -2078,31 +2207,35 @@ class ShadowWindow(QMainWindow):
 
     def open_vault(self, vault: Vault):
         self._set_page(VaultPage(vault, self))
+        self._last_activity = time.time()
+        self.idle_timer.start(5000)
 
     def lock(self):
+        self.idle_timer.stop()
+        self._clear_clipboard()
         self.show_auth()
 
     # --- copia de seguridad en Google Drive
-    def start_backup(self):
+    def start_backup(self, path: Path):
         if self._backup_running:
             self.toast("Ya hay una copia en curso")
             return
         self._backup_running = True
         self.toast("Autoriza la copia en tu navegador…")
-        threading.Thread(target=self._run_backup, daemon=True).start()
+        threading.Thread(target=self._run_backup, args=(path,), daemon=True).start()
 
-    def _run_backup(self):
+    def _run_backup(self, path: Path):
         """Corre fuera del hilo de la interfaz: solo se comunica mediante la señal."""
         try:
             import cloud  # carga diferida: no afecta al arranque
-            self.backup_done.emit(True, cloud.backup(VAULT_DIR))
+            self.backup_done.emit(True, cloud.backup(path))
         except Exception as ex:  # cualquier fallo debe avisarse y liberar el botón
             self.backup_done.emit(False, backup_error_text(ex))
 
-    def _on_backup_done(self, ok: bool, message: str):
+    def _on_backup_done(self, ok: bool, text: str):
         self._backup_running = False
-        show = QMessageBox.information if ok else QMessageBox.warning
-        show(self, "Copia de seguridad", message)
+        icon = QMessageBox.Icon.Information if ok else QMessageBox.Icon.Warning
+        message(self, icon, "Copia de seguridad", text)
 
     def _stop_toast_anims(self):
         for name in ("_move_anim", "_fade"):
@@ -2146,14 +2279,23 @@ class ShadowWindow(QMainWindow):
         self._fade.start()
 
     def copy_text(self, text: str, msg: str = "Copiado"):
-        QApplication.clipboard().setText(text)
+        data = QMimeData()
+        data.setText(text)
+        if sys.platform == "win32":
+            data.setData(WIN_NO_HISTORY, b"1")
+        QApplication.clipboard().setMimeData(data)
+        self._copied = text
         self.toast(wrap_text(msg) + " · se borrará en 20 s")
-        QTimer.singleShot(20000, lambda: self._clear_clipboard(text))
+        self.clip_timer.start(20000)
 
-    def _clear_clipboard(self, text: str):
+    def _clear_clipboard(self):
+        """Borra el portapapeles solo si aún contiene lo copiado por Shadow."""
+        if self._copied is None:
+            return
         cb = QApplication.clipboard()
-        if cb.text() == text:
+        if cb.text().replace("\r\n", "\n") == self._copied.replace("\r\n", "\n"):
             cb.clear()
+        self._copied = None
 
 
 if __name__ == "__main__":

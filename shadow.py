@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Shadow - gestor de datos y contraseñas cifrados. Interfaz con PySide6 (Qt)."""
 # REGISTRO DE CAMBIOS
-# - «Crear copia de seguridad» (pantalla de inicio) sube todos los perfiles a
-#   Google Drive (ver cloud.py).
+# - «Copia de seguridad» está dentro del perfil (exige la contraseña maestra) y
+#   sube todos los perfiles, cifrados, a Google Drive (ver cloud.py).
 # - El botón «Eliminar» de la lista borra la carpeta o la entrada seleccionada.
 # - Subcarpetas: cada carpeta puede tener "parent". Se crean desde el panel de la
 #   carpeta o con clic derecho. Al eliminar una, su contenido sube un nivel.
@@ -977,7 +977,6 @@ class DeleteProfileDialog(QDialog):
 # ----------------------------------------------------------------- pantalla de acceso
 class AuthPage(QWidget):
     unlocked = Signal(object)
-    backup_requested = Signal()
 
     def __init__(self):
         super().__init__()
@@ -1046,13 +1045,6 @@ class AuthPage(QWidget):
         self.error.setWordWrap(True)
         self.error.setAlignment(Qt.AlignmentFlag.AlignCenter)
         lay.addWidget(self.error)
-
-        backup = QPushButton("Crear copia de seguridad")
-        backup.setObjectName("ghost")
-        backup.setCursor(Qt.CursorShape.PointingHandCursor)
-        backup.setToolTip("Sube todos los perfiles, cifrados, a tu Google Drive")
-        backup.clicked.connect(lambda: self.backup_requested.emit())
-        lay.addWidget(backup)
 
         self.set_mode("login" if Vault.list_profiles() else "create")
 
@@ -1542,7 +1534,13 @@ class VaultPage(QWidget):
         lock.clicked.connect(self.win.lock)
         row.addWidget(mark)
         row.addWidget(brand, 1)
+        backup = self.backup_btn = QPushButton("Copia en Drive")
+        backup.setObjectName("ghost")
+        backup.setCursor(Qt.CursorShape.PointingHandCursor)
+        backup.setToolTip("Sube todos los perfiles, cifrados, a tu Google Drive")
+        backup.clicked.connect(lambda: self.win.start_backup())
         row.addWidget(add)
+        row.addWidget(backup)
         row.addWidget(lock)
         self.search = QLineEdit()
         self.search.setPlaceholderText("Buscar por título, usuario, URL, tipo, carpeta o campos…  (Ctrl+F)")
@@ -1637,6 +1635,7 @@ class VaultPage(QWidget):
         self.body.setSpacing(8 if compact else 16)
         if self._narrow:  # la lista toma una parte proporcional del alto
             self.left_card.setMaximumHeight(max(140, int(self.height() * 0.32)))
+        self.backup_btn.setText("Copia" if self._narrow else "Copia en Drive")
         self.search.setPlaceholderText(
             "Buscar…  (Ctrl+F)" if self._narrow
             else "Buscar por título, usuario, URL, tipo, carpeta o campos…  (Ctrl+F)")
@@ -2075,7 +2074,6 @@ class ShadowWindow(QMainWindow):
     def show_auth(self):
         page = AuthPage()
         page.unlocked.connect(self.open_vault)
-        page.backup_requested.connect(self.start_backup)
         self._set_page(page)
 
     def open_vault(self, vault: Vault):

@@ -1,12 +1,33 @@
-# Perfiles cifrados del usuario: nunca subir al repositorio
+# Datos del usuario: nunca subir al repositorio
 *.shadow
+*.shadow.*
 *.tmp
+*.bak
 
-# Compilación y entorno
+# Credenciales y secretos
+google_client.json
+client_secret*.json
+token*.json
+*.pem
+*.key
+.env
+.env.*
+
+# Python
 __pycache__/
-*.pyc
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+
+# Compilación
 build/
 dist/
 *.spec
-.venv/
-venv/
+
+# Editor y sistema
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
